@@ -4,6 +4,8 @@ The [Architecture Principles](principles.md) (AP-001 through AP-010) define the 
 
 [System Architecture](system-architecture.md) maps SA-001 through SA-009 to the principles and product requirements. It shows the target system boundaries, data flows and deployment topology alongside repository evidence.
 
+[Backend Architecture](backend-architecture.md) records BA-001 through BA-012 and BMB-001 through BMB-007. It distinguishes approved boundaries from the working module map, proposed imports and example use cases.
+
 The [product baseline](../product/README.md) governs intended behavior and scope. The principles guide how to deliver that behavior. The [root README](../../README.md) provides project and stack context.
 
 ## Applying the principles
@@ -16,10 +18,10 @@ Reconsideration triggers invite review. They do not authorize departures. Explai
 
 ## Questions for detailed design
 
-- Which backend capabilities own each rule, and how should they coordinate operations that span responsibilities?
+- Where should individual cross-module use cases and specialized reads be registered as features mature?
 - Which frontend slices and public interfaces support the required views?
 - How should HTTP contracts handle failures and bounded results as view and search requirements mature (DD-019–021)?
 - How should the backend enforce current permissions and preserve invariants during concurrent changes, including issue number allocation (DD-015)?
 - Which workloads and recovery exercises will verify the quality targets (DD-024)?
 
-These questions leave module layouts, schemas, endpoint definitions, enforcement mechanisms and additional patterns open.
+These questions leave exact module layouts, schemas, endpoint definitions, enforcement mechanisms and additional patterns open.
