@@ -1,0 +1,23 @@
+# Doshka architecture
+
+The [Architecture Principles](principles.md) (AP-001 through AP-010) define the approved direction for architectural decisions, implementation, refactoring and AI-assisted development. They make no claim about current compliance, measured performance or audit remediation.
+
+The [product baseline](../product/README.md) governs intended behavior and scope. The principles guide how to deliver that behavior. The [root README](../../README.md) provides project and stack context.
+
+## Applying the principles
+
+1. Identify the affected [capabilities](../product/functional-requirements.md) and check [MVP scope](../product/scope.md). Follow their references to the [domain model](../product/domain-model.md), [business rules](../product/business-rules.md) and [permissions](../product/roles-and-permissions.md).
+2. Use the relevant AP IDs to explain design choices. Check the [quality requirements](../product/non-functional-requirements.md) and identify how to verify the behavior and risks affected by the change.
+3. Flag conflicts and consult the [deferred decisions](../product/deferred-decisions.md). Existing code and AI-generated suggestions cannot settle open product questions. Resolve those with the product owner before implementing the affected behavior.
+
+Reconsideration triggers invite review. They do not authorize departures. Explain the evidence and trade-offs, track intentional exceptions and keep the documentation current when decisions change.
+
+## Questions for detailed design
+
+- Which backend capabilities own each rule, and how should they coordinate operations that span responsibilities?
+- Which frontend slices and public interfaces support the required views?
+- How should HTTP contracts handle failures and bounded results as view and search requirements mature (DD-019–021)?
+- How should the backend enforce current permissions and preserve invariants during concurrent changes, including issue number allocation (DD-015)?
+- Which workloads and recovery exercises will verify the quality targets (DD-024)?
+
+These questions leave module layouts, schemas, endpoint definitions, enforcement mechanisms and additional patterns open.
