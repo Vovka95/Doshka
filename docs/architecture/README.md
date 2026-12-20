@@ -2,6 +2,8 @@
 
 The [Architecture Principles](principles.md) (AP-001 through AP-010) define the approved direction for architectural decisions, implementation, refactoring and AI-assisted development. They make no claim about current compliance, measured performance or audit remediation.
 
+[System Architecture](system-architecture.md) maps SA-001 through SA-009 to the principles and product requirements. It shows the target system boundaries, data flows and deployment topology alongside repository evidence.
+
 The [product baseline](../product/README.md) governs intended behavior and scope. The principles guide how to deliver that behavior. The [root README](../../README.md) provides project and stack context.
 
 ## Applying the principles
