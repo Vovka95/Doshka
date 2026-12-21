@@ -16,8 +16,8 @@ Start with [root instructions](../../AGENTS.md). Add [Backend](../../webApi/AGEN
 
 - The owner approves implementation plans, scope changes, significant decisions and restricted actions separately. Humans retain release authority.
 - The agent investigates, proposes a plan, waits for explicit approval, implements within scope and reports evidence.
-- The external issue tracker owns priority, backlog, descriptions, acceptance criteria and status. Supply IDs and descriptions manually in prompts. Tracker changes require explicit authorization.
+- The owner manages task priorities, specifications and status, manually copies IDs and descriptions into Codex and performs all Git mutations. Agents must not directly access external task trackers.
 - The repository defines [product behavior](../product/README.md), [architecture](../architecture/README.md), [accepted decisions](../adr/README.md), [engineering](../engineering/README.md) and [testing](../testing/README.md). Agent instructions govern how agents apply these sources.
 - GitHub records source changes, PRs and CI results. Inspect executed jobs to assess coverage. Passing CI alone cannot establish compliance.
 
-No tracker integration or per-issue Markdown file is required. Detailed lifecycle procedures and task templates belong to Phase 7. Recheck instructions, references and command effects after approved changes. The owner reviews fresh-session evidence before relying on this setup.
+Follow the [development workflow](../development/README.md) and [task templates](../development/task-templates.md) without tracker integration or routine per-issue files. Use the [plan, review and completion formats](../development/agent-prompt-templates.md). Independent review is read-only. [Development completion and Production release](../development/code-review-and-release.md) are separate milestones. Recheck instructions, references and command effects after approved changes. The owner reviews fresh-session evidence before relying on this setup.

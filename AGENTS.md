@@ -9,6 +9,8 @@ Doshka is a project management app in an npm workspaces monorepo.
 3. **Every task requires an explicitly owner-approved implementation plan before any repository modification**, including small documentation edits and automatic fixes. Present a concise plan for small tasks, detail risks and verification for complex work, then stop for approval. The original request alone never counts. Read-only analysis may proceed independently.
 4. Implement only the approved scope. Separate operational permissions still apply. Report unrelated findings separately. Stop for conflicts with existing work, material uncertainty, missing decisions, unverified targets, data-loss risk or scope expansion.
 
+Follow the [development workflow](docs/development/README.md). The owner manually supplies task identifiers and descriptions to Codex, manages task status and performs all Git mutations. Agents must not directly access external task trackers. Independent AI review is read-only.
+
 ## Authority and quality
 
 - [Product](docs/product/README.md) governs behavior. Check [deferred decisions](docs/product/deferred-decisions.md). [Architecture](docs/architecture/README.md) and [accepted ADRs](docs/adr/README.md) govern design. Code shows current behavior.

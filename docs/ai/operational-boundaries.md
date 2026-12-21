@@ -2,6 +2,8 @@
 
 [AI guide](README.md) · [Root rules](../../AGENTS.md)
 
+In the [daily workflow](../development/README.md), the owner performs all Git mutations, manages tasks and manually supplies task descriptions. Agents must not directly access external task trackers. Independent review is read-only. Explicit implementation plan approval grants no separate operational permissions.
+
 These are behavioral rules. Actual protection depends on sandbox permissions, credentials, application authorization, database roles and infrastructure isolation. Verify enforcement independently.
 
 | Default | Examples |

@@ -87,7 +87,7 @@ Use the product links in ACM-005 for IDs below. Follow linked records into appli
 
 ## Examples and handoff
 
-For a manually supplied issue ID and description, extract acceptance criteria and compare with approved behavior. Escalate conflicts. Keep priority and status in the tracker. No separate file per small issue or automated tracker write is needed.
+For a manually supplied task ID and description, extract acceptance criteria and compare with approved behavior. Escalate conflicts. The owner manually supplies task descriptions to Codex and maintains priority and status. Agents must not directly access external task trackers. Follow the [specification guide](../development/task-specifications.md) and use the [plan and handoff formats](../development/agent-prompt-templates.md) without creating routine per-issue files.
 
 For archive work read both scoped instructions, then FR-ISS-015, ISS-013, BR-ISS-002 and BR-PRJ-006. Check permissions and lifecycle before tracing API, persistence, cache and tests. Propose a plan and wait.
 
