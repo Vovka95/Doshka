@@ -8,6 +8,8 @@ The [Architecture Principles](principles.md) (AP-001 through AP-010) define the 
 
 [Frontend Architecture](frontend-architecture.md) records FA-001 through FA-015 and FMB-001 through FMB-008. It covers Feature-Sliced Design, HTTP and authentication boundaries, private query caches and Issue Views across Workspace and Personal Space contexts. Slice names and routes are illustrative.
 
+[Data Architecture](data-architecture.md) maps DA-001 through DA-015 and RDM-001 through RDM-011 to the logical PostgreSQL model, transaction boundaries, lifecycle rules and migration checks. Physical design remains open.
+
 The [product baseline](../product/README.md) governs intended behavior and scope. The principles guide how to deliver that behavior. The [root README](../../README.md) provides project and stack context.
 
 ## Applying the principles
@@ -23,7 +25,7 @@ Reconsideration triggers invite review. They do not authorize departures. Explai
 - Where should individual cross-module use cases and specialized reads be registered as features mature?
 - Which page-local responsibilities warrant extraction as views evolve, and which public interfaces do their consumers need?
 - How should HTTP contracts handle failures and bounded results as view and search requirements mature (DD-019–021)?
-- How should the backend enforce current permissions and preserve invariants during concurrent changes, including issue number allocation (DD-015)?
+- Which isolation and retry mechanisms best protect current permissions and the approved atomic counter under contention? How should imports preserve numbering (DD-015)?
 - Which workloads and recovery exercises will verify the quality targets (DD-024)?
 
 These questions leave exact module layouts, schemas, endpoint definitions, enforcement mechanisms and additional patterns open.
