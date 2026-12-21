@@ -10,6 +10,8 @@ The [Architecture Principles](principles.md) (AP-001 through AP-010) define the 
 
 [Data Architecture](data-architecture.md) maps DA-001 through DA-015 and RDM-001 through RDM-011 to the logical PostgreSQL model, transaction boundaries, lifecycle rules and migration checks. Physical design remains open.
 
+[API Architecture](api-architecture.md) records API-001 through API-014 and ARE-001 through ARE-008. It covers resource ownership, scoped queries, HTTP contracts and migration to `/api/v1`. Example routes are illustrative.
+
 The [product baseline](../product/README.md) governs intended behavior and scope. The principles guide how to deliver that behavior. The [root README](../../README.md) provides project and stack context.
 
 ## Applying the principles
@@ -24,7 +26,7 @@ Reconsideration triggers invite review. They do not authorize departures. Explai
 
 - Where should individual cross-module use cases and specialized reads be registered as features mature?
 - Which page-local responsibilities warrant extraction as views evolve, and which public interfaces do their consumers need?
-- How should HTTP contracts handle failures and bounded results as view and search requirements mature (DD-019–021)?
+- Which fields, limits and group continuation contracts should each view and search operation expose (DD-019–021)?
 - Which isolation and retry mechanisms best protect current permissions and the approved atomic counter under contention? How should imports preserve numbering (DD-015)?
 - Which workloads and recovery exercises will verify the quality targets (DD-024)?
 
