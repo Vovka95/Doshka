@@ -58,13 +58,17 @@ Use `type(scope): summary` with an optional meaningful scope. For example, `fix(
 
 ## CQT-009 — Branching Strategy
 
-Use a protected primary branch, short-lived feature and fix branches, and Pull Request-based integration.
+The owner confirms two long-lived branches. Start short-lived feature or fix branches from `dev`, develop there and open a Pull Request into `dev`. After automated checks and applicable review, merge into `dev`, the development and integration branch. Keep changes focused to limit drift. Several related merges may complete one logical block.
 
-Keep branches focused and integrate through review against the intended protected target. Verify repository settings before assuming a branch is protected. Short branches limit integration drift.
+Release that block through a Pull Request from `dev` to `main`, the Production release branch. Run release checks, obtain explicit approval and merge the approved revision. Production deployment follows integration into `main`. Where deployment follows merge automatically, explicit owner approval of the reviewed release and its merge together may authorize release. Merge alone is insufficient. Preserve the [controlled migration and deployment process](../adr/ADR-014-releases.md), infrastructure and security controls, and safe, non-destructive smoke checks.
+
+Protect the primary release branch and verify protections on the intended target. The workflow is confirmed independently of hosted protection, required checks, review enforcement and deployment triggers, which remain unverified.
 
 ## CQT-010 — CI Quality Gates
 
 Require successful linting, formatting checks, type checking, architecture checks, applicable tests, builds, and appropriate security finding evaluation before integration.
+
+Apply development gates to Pull Requests targeting `dev`. For `dev` to `main`, apply release gates including relevant [extended verification](../testing/test-infrastructure-and-ci.md). These are requirements pending full implementation or verification.
 
 Require evidence for each applicable gate on the proposed revision. Evaluate security findings before merge and record applicability decisions so missing jobs cannot be mistaken for successful checks.
 
