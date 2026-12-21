@@ -14,7 +14,7 @@ Supply the task, approved scope, review target and available evidence. Inspect w
 
 ### CRD-003 — Review Scope
 
-Trace acceptance criteria through the diff and affected dependencies. Assess correctness, scope, architecture, maintainability, security, data integrity, regressions and test coverage according to risk. Compare with [engineering standards](../engineering/README.md) and explicitly identify unverified paths.
+For repository changes, trace acceptance criteria through the diff and affected dependencies. For standalone read-only investigations, check the findings against the acceptance criteria and supporting evidence, including assumptions, limitations and unresolved questions. Assess correctness, scope, architecture, maintainability, security, data integrity, regressions and test coverage according to risk. Compare with [engineering standards](../engineering/README.md) and explicitly identify unverified paths.
 
 ### CRD-004 — Finding Severity
 
@@ -38,7 +38,7 @@ The owner reviews every task and performs relevant local manual checks, scaling 
 
 ### CRD-007 — Definition of Done
 
-Use this shared checklist with task-specific acceptance criteria. Check the final integration item after merge.
+Standalone read-only investigations follow [TLO-008](task-lifecycle.md#tlo-008--task-completion) for completion. For implementation tasks, use this shared checklist with task-specific acceptance criteria. Check the final integration item after merge.
 
 - [ ] Approved scope and acceptance criteria verified, including relevant negative cases.
 - [ ] Applicable design, engineering, security, data and documentation obligations met.
@@ -62,7 +62,7 @@ The owner performs all Git mutations, including branch creation and switching, s
 
 ### CRD-011 — Task Completion Verification
 
-Follow feature/fix → dev → main via PRs. After required checks and owner approval, merge the task branch into dev. The owner marks Done only when the entire checklist holds. Track deployment separately because several tasks may form one release.
+Verify standalone read-only investigations under [TLO-008](task-lifecycle.md#tlo-008--task-completion). For implementation tasks, follow feature/fix → dev → main via PRs. After required checks and owner approval, merge the task branch into dev. The owner marks Done only when the entire checklist holds. Track deployment separately because several tasks may form one release.
 
 ### CRD-012 — Release Workflow
 

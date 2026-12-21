@@ -6,6 +6,8 @@ Start with the [repository map and setup](README.md) and the [daily development 
 
 The owner selects a coherent, independently verifiable task, checks prerequisites and records the objective, outcome, scope and primary acceptance criteria. Use the [Definition of Ready](docs/development/task-specifications.md) and [task templates](docs/development/task-templates.md). Record unresolved decisions and consult [product requirements](docs/product/README.md).
 
+Standalone read-only investigations follow [TLO-008](docs/development/task-lifecycle.md#tlo-008--task-completion) for review and completion. The branch and integration steps below apply to repository changes.
+
 The owner creates and switches to one short-lived branch from dev. Include the task ID where appropriate, for example `feature/DOS-101-issue-grouping` or `fix/DOS-102-view-preferences` (fictional). Open a fresh Codex session in that checkout and manually copy the task identifier and description into a [starting prompt](docs/development/agent-prompt-templates.md). The owner manages all task status changes and Git mutations. Agents must not directly access external task trackers.
 
 ## Plan and implement

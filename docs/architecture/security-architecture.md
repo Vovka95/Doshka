@@ -26,7 +26,7 @@ flowchart LR
 | SECARCH-002 | Access in frontend memory only, refresh in protected HttpOnly cookies. Never persist authentication tokens in localStorage. |
 | SECARCH-003 | Check live Session on every protected request. Revocation blocks subsequent access and refresh. |
 | SECARCH-004 | Generate high-entropy opaque refresh secrets and store only hashes. Control replacement atomically. |
-| SECARCH-005 | Use Argon2id for new hashes and migrate bcrypt without locking out legacy users. |
+| SECARCH-005 | Use Argon2id for new hashes and migrate bcrypt safely without interrupting account access. Only explicitly retired test identities qualify for the [controlled pre-MVP authentication transition](#controlled-pre-mvp-authentication-transition). |
 | SECARCH-006 | Combine RBAC, Workspace scope, resource checks and domain policies. |
 | SECARCH-007 | Deny by default. Explicitly declare each public operation. |
 | SECARCH-008 | Resolve current Membership and Permissions server-side, independent of JWT role claims. |
@@ -104,7 +104,13 @@ For every row below, check authority again at the mutation boundary. Serialize c
 
 Owner transfer initiation, Workspace deletion and Email Change authorization require password reauthentication (BR-WS-008–009, BR-AUTH-009). A pending offer or address proof has its own clock and cannot serve as reusable reauthentication. Decide whether delayed email completion needs a fresh challenge, and approve additional challenge triggers including password change and account deletion before implementation. Recovery proof method, lifetime and credential restoration remain open. Ordinary reset cannot substitute for restoration.
 
-For legacy bcrypt, verify using existing semantics and migrate on successful proof with a conditional hash replacement. Never overwrite a concurrent change. Review ambiguous legacy input truncation before rehashing and provide protected recovery where needed. Apply new policy on establishment and replacement. Benchmark Argon2id parameters for capacity and abuse resistance. See [NIST SP 800-63B-4](https://pages.nist.gov/800-63-4/sp800-63b.html), [OWASP password storage](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html) and [session management](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html).
+For retained bcrypt credentials, verify using existing semantics and migrate on successful proof with a conditional hash replacement. Never overwrite a concurrent change. Review ambiguous legacy input truncation before rehashing and provide protected recovery where needed. Apply new policy on establishment and replacement. Benchmark Argon2id parameters for capacity and abuse resistance. See [NIST SP 800-63B-4](https://pages.nist.gov/800-63-4/sp800-63b.html), [OWASP password storage](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html) and [session management](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html).
+
+### Controlled pre-MVP authentication transition
+
+Under SECARCH-005, a separately approved transition procedure may explicitly retire existing pre-MVP test identities, their bcrypt credentials, Sessions and outstanding authentication proofs. The new authentication implementation need not preserve access or legacy credential compatibility for those retired identities. Safe credential migration and account continuity remain required for retained identities and future Production users.
+
+All other security, environment isolation and operational safeguards remain in force. This exception alone authorizes no database reset, data deletion, migration creation or execution, or Production operation. Each requires separate authorization and applicable safeguards.
 
 ## Authorization and isolation decisions
 
@@ -179,7 +185,7 @@ Protect account control, mailbox proofs, Session secrets, tenant content, privat
 | Threat and boundary | Control and negative acceptance check |
 |---|---|
 | Account takeover via signup or recovery | Race registration, resend, verification and reset against activation. No pre-proof password or existing credential replacement. Check abandoned and expired restart, wrong purpose, destination, duplicate consumption and rollback after injected failure. |
-| Enumeration and credential abuse | Compare unknown, pending, active and deleted responses and timing. Exercise account/IP limits, compromised-password rejection, 14/15/64 character boundaries, manager paste and bcrypt migration racing reset. |
+| Enumeration and credential abuse | Compare unknown, pending, active and deleted responses and timing. Exercise account/IP limits, compromised-password rejection, 14/15/64 character boundaries, and manager paste. For retained bcrypt credentials, test migration racing reset. After the controlled transition, verify rejection of retired credentials, Sessions and authentication proofs. |
 | Session hijacking | Test just before and at 15 minutes, 1 hour idle and 24 hours absolute. Background refresh cannot keep idle access alive. Reject validly signed stale JWTs immediately after targeted termination, logout, global logout or deletion. Preserve unaffected Sessions. |
 | Refresh replay | Race tabs, reorder responses, lose a response and race revocation. Assert one successor, no stale cookie overwrite, no automatic account-wide revocation and affected Session closure on confirmed replay. |
 | Sensitive mutation | Reject expired five-minute or wrong-target challenges. Test 24-hour registration and both 30-minute proofs at boundaries. Verify old-email notice, uniqueness races and old proof invalidation. Change preserves only rotated current Session. Reset leaves none. |
