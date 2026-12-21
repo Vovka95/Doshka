@@ -2,6 +2,8 @@
 
 Use this sequence for one coherent task. The owner maintains the task specification and manually supplies it to Codex. [Repository instructions](../../AGENTS.md) govern agent actions, [product](../product/README.md) defines behavior and [architecture](../architecture/README.md) and [accepted ADRs](../adr/README.md) govern design. GitHub records revisions, reviews and CI evidence.
 
+Standalone read-only investigations follow [TLO-008](task-lifecycle.md#tlo-008--task-completion) for completion. Keep the applicable preparation, context discovery, evidence and review steps. The branch, implementation and integration steps below apply to repository changes.
+
 ## Daily workflow
 
 1. The owner selects and prepares a task using the [task templates](task-templates.md) and [Definition of Ready](task-specifications.md).

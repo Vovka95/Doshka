@@ -10,7 +10,7 @@ Group related outcomes into functional blocks or Epics. Use Issues for deliverab
 
 ### TLO-002 — Task Statuses
 
-Move from Backlog (candidate) to Ready (clear enough to plan), In Progress (active work), In Review (evidence ready) and Done (integrated). Return corrections to In Progress. Mark a stalled task Blocked with a status or indicator, record the dependency and resume at the appropriate stage when it clears.
+Move from Backlog (candidate) to Ready (clear enough to plan), In Progress (active work), In Review (evidence ready) and Done (integrated work or an owner-accepted standalone read-only investigation under TLO-008). Return corrections to In Progress. Mark a stalled task Blocked with a status or indicator, record the dependency and resume at the appropriate stage when it clears.
 
 ### TLO-003 — Task Granularity
 
@@ -30,11 +30,21 @@ Weigh security and data integrity exposure, technical prerequisites, product val
 
 ### TLO-007 — Task-to-Branch Mapping
 
-Use one short-lived branch per coherent task from dev. Include the identifier in branch names, PRs and related commits where appropriate for traceability. For example, a fictional fix might use `fix/DOS-123-view-preferences`. Follow the [contribution guide](../../CONTRIBUTING.md).
+Except for standalone read-only investigations under TLO-008, use one short-lived branch per coherent task from dev. Include the identifier in branch names, PRs and related commits where appropriate for traceability. For example, a fictional fix might use `fix/DOS-123-view-preferences`. Follow the [contribution guide](../../CONTRIBUTING.md).
 
 ### TLO-008 — Task Completion
 
-Mark Done only after the applicable Definition of Done, passing required development checks and merge into dev. Track Production release separately so the tracker distinguishes integrated work from deployed functionality.
+For implementation tasks, including documentation changes, mark Done only after the applicable Definition of Done, passing required development checks and merge into dev. Track Production release separately so the tracker distinguishes integrated work from deployed functionality.
+
+A standalone read-only investigation that makes no repository changes may reach Done without a task branch, commits, a PR or a merge into dev when all five conditions hold.
+
+- The investigation meets its acceptance criteria.
+- Identifiable evidence supports the findings.
+- The report documents limitations, assumptions and unresolved questions.
+- Independent read-only review is complete when required by [CRD-001](code-review-and-release.md#crd-001--independent-ai-code-review).
+- The owner explicitly accepts the investigation result.
+
+Acceptance does not authorize subsequent implementation. Any repository change requires explicit owner approval of an implementation plan and follows the usual review and integration requirements.
 
 ### TLO-009 — Technical Debt Tracking
 
