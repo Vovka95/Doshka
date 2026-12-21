@@ -34,3 +34,5 @@ Reconsideration triggers invite review. They do not authorize departures. Explai
 - Which workloads and recovery exercises will verify the quality targets (DD-024)?
 
 These questions leave exact module layouts, schemas, endpoint definitions, enforcement mechanisms and additional patterns open.
+
+See the [Architecture Decision Records](../adr/README.md) for rationale, trade-offs and reconsideration criteria.
