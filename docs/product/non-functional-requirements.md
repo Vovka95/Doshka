@@ -42,7 +42,7 @@ All targets are initial MVP engineering objectives, not guarantees about existin
 - NFR-SEC-010 — Exclude passwords, tokens and unnecessary personal or sensitive content from logs.
 - NFR-SEC-011 — Isolate local/test/production configuration, credentials, data and side effects.
 - NFR-SEC-012 — Check dependencies for security vulnerabilities and manage upgrades.
-- Exact libraries, algorithms, rate-limit thresholds, threat controls, session mechanisms and operational processes belong to technical design. Existing vulnerabilities must be handled through a separate prioritized remediation process.
+- Follow [Security](../architecture/security-architecture.md) for password hashing, session controls and RLS from first workspace persistence, and [Infrastructure](../architecture/infrastructure-architecture.md) for environment isolation, releases, Sentry, uptime and recovery. Exact rate thresholds and operating parameters still need design. Existing vulnerabilities must be handled through a separate prioritized remediation process.
 
 ## Reliability and data integrity
 

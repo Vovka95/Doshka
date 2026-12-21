@@ -72,7 +72,7 @@ These principles describe the target architecture. Product examples illustrate t
 
 **Architectural implications** — Document request expectations, successful results and failure behavior as features are designed. Consider existing consumers when changing contracts.
 
-**Constraints** — Validate untrusted input, protect production traffic with HTTPS and bound large results. Routes, payloads, pagination conventions and documentation tooling remain open.
+**Constraints** — Validate untrusted input, protect production traffic with HTTPS and bound large results. Follow [API-001–014 and ARE-001–008](api-architecture.md) for versioning, DTOs, errors, cursor pagination and OpenAPI generation. Feature contracts remain open.
 
 **Reconsider when** — An approved interaction or measured performance requirement cannot reasonably be met through REST-style HTTP after evaluating contract and query improvements.
 
@@ -84,7 +84,7 @@ These principles describe the target architecture. Product examples illustrate t
 
 **Architectural implications** — Combine application validation with appropriate database constraints. Choose transaction boundaries around changes that must succeed or fail together, such as ownership transfer. Plan safe, reviewable migrations.
 
-**Constraints** — Protect existing data and referential integrity through upgrades and recovery. Verify restoration against recovery objectives. Schema, locking and allocation strategies remain open (NFR-DAT-001–006, DD-015).
+**Constraints** — Protect existing data and referential integrity through upgrades and recovery. Verify restoration against recovery objectives. Use an atomic per-Workspace IssueCounter with unique, non-reusable numbers and permitted gaps (DA-005–006, RDM-006). Physical schema and locking remain open (NFR-DAT-001–006, DD-015).
 
 **Reconsider when** — Verified integrity, workload or recovery needs exceed what PostgreSQL and TypeORM can reasonably support after design and query improvements. AP-003 still applies.
 
@@ -96,7 +96,7 @@ These principles describe the target architecture. Product examples illustrate t
 
 **Architectural implications** — Check current membership, role, actor, target and lifecycle restrictions for each affected Workspace. Limit personal results and search to the user's own authorized work. Edits affect the original Issue under its Workspace permissions. Role changes take effect immediately and lost access removes affected results.
 
-**Constraints** — Never rely on UI visibility or client-supplied identifiers for authorization. Every Issue belongs to one Workspace even without a Project. Keep workspace-owned references within that Workspace. Respect the limited authorization paths for invitations, deletion and restoration (INV-WS-009). Personal preferences remain private to their owner.
+**Constraints** — Never rely on UI visibility or client-supplied identifiers for authorization. Every Issue belongs to one Workspace even without a Project. Keep workspace-owned references within that Workspace. Respect the limited authorization paths for invitations, deletion and restoration (INV-WS-009). Personal preferences remain private to their owner. From first workspace-scoped persistence, combine application authorization with PostgreSQL RLS. Set verified context locally to each transaction and use its manager throughout. Runtime must neither own protected tables nor bypass RLS. Keep Migration separate ([SECARCH-009, ARLS-001–004](security-architecture.md)).
 
 **Reconsider when** — An approved product change alters tenancy or sharing rules. Any revision must explicitly address isolation, revocation and access to existing data.
 

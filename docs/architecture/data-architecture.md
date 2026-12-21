@@ -2,7 +2,7 @@
 
 The target is a normalized PostgreSQL database shared by the modular monolith. Workspace is the tenant boundary. Users span tenants. Personal Space reads original Issues through current permissions and routes edits back through Issues. No personal copies, independent Project memberships or stored progress are needed.
 
-This design applies [AP-007–010](principles.md), [SA-003–004](system-architecture.md), [backend module ownership and BA-008](backend-architecture.md) and [frontend query isolation](frontend-architecture.md). The decisions below are approved. Field layouts, constraint techniques and access paths are logical design proposals, not a physical schema or claims about deployed data.
+This design applies [AP-007–010](principles.md), [SA-003–004](system-architecture.md), [backend module ownership and BA-008](backend-architecture.md) and [frontend query isolation](frontend-architecture.md). The decisions below are approved. From first workspace-scoped persistence, combine application authorization with PostgreSQL RLS. Set verified context locally to each transaction and use its manager throughout. Runtime must neither own protected tables nor bypass RLS. Keep Migration separate ([SECARCH-009, ARLS-001–004](security-architecture.md)). Field layouts, constraint techniques and access paths are logical design proposals, not a physical schema or claims about deployed data.
 
 ## Repository baseline
 
@@ -51,9 +51,9 @@ Diagrams show committed relationships. A circle permits zero, a bar denotes one 
 
 | Entity and owner | Fields | Scope and behavior |
 |---|---|---|
-| User · Users | firstName, lastName, email, password (credential hash), isEmailConfirmed boolean, avatarUrl?, Times, deletedAt? | Global account with unique email. Verification gates access. Soft deletion requires resolving active ownership first. Retain creator identity independently of membership. |
-| AuthSession · Auth | userId, refreshTokenHash, expiresAt, rotatedAt?, revokedAt?, userAgent?, ip?, createdAt | Independent sessions per User. Expired or revoked sessions cannot refresh. Logout ends one, Logout All ends all. Password change retains only current session and reset ends all. |
-| UserToken · Auth | userId, type enum (email confirmation or password reset), tokenHash, expiresAt, invalidatedAt?, usedAt?, sentAt?, createdAt | User-bound proof. Unique type and hash pair. Reject used, expired or invalidated proofs. Preserve lookup by User and type. |
+| User · Users | firstName, lastName, email, password (credential hash), isEmailConfirmed boolean, avatarUrl?, Times, deletedAt? | Activated account with unique email. Pending registration must support proof before password setup (ISL-001–002). Verification gates access. Soft deletion requires resolving active ownership first. Retain creator identity independently of membership. |
+| AuthSession · Auth | userId, refreshTokenHash, expiresAt, rotatedAt?, revokedAt?, userAgent?, ip?, createdAt | Track inactivity and absolute expiry independently (ISL-004–006). Expired or revoked sessions cannot refresh. Logout ends one, Logout All ends all. Password change retains only current session and reset ends all. |
+| UserToken · Auth | userId, type enum (e.g. email confirmation or password reset), tokenHash, expiresAt, invalidatedAt?, usedAt?, sentAt?, createdAt | User-bound proof. Unique type and hash pair. Reject used, expired or invalidated proofs. Preserve lookup by User and type. |
 | UserPreferences · Users | userId as primary key, theme code, language code, timezone identifier, Times | At most one private settings record per User. Update independently of memberships. English only in MVP. Initialization, fallback and account cleanup remain open. |
 
 ```mermaid
@@ -69,8 +69,8 @@ erDiagram
 |---|---|---|
 | Workspace · Workspaces | name, prefix, Times, deletedAt? | Private tenant. No owner column. Prefix changes affect display only. No global prefix uniqueness assumed. Soft deletion suspends ordinary access. |
 | WorkspaceMembership · Workspaces | W, userId, role enum (Owner, Admin, Member, Viewer), joinedAt, endedAt? | One tenure with one current role. End on leave or removal. Rejoining creates a new ID via fresh invitation. Preserve ended rows. |
-| WorkspaceInvitation · Workspaces | W, email, offeredRole enum excluding Owner, inviterMembershipId, createdAt, acceptedAt?, acceptedMembershipId? | Email offer before a User need exist. Proposed unique link to resulting tenure, set together with acceptance time. Other offer states and duplicate handling open. |
-| OwnershipTransfer · Workspaces | W, ownerMembershipId, recipientMembershipId, requestedAt, reauthenticatedAt, acceptedAt?, closedAt?, outcome? code | Distinct tenures as participants. Pending request confers no rights. Record confirmation and successful closure together. Other terminal states provisional. |
+| WorkspaceInvitation · Workspaces | W, email, offeredRole enum excluding Owner, inviterMembershipId, createdAt, acceptedAt?, acceptedMembershipId? | Email offer before a User need exist. Proposed unique link to resulting tenure, set together with acceptance time. Expire after 7 days (ARLS-008). Duplicate handling remains open. |
+| OwnershipTransfer · Workspaces | W, ownerMembershipId, recipientMembershipId, requestedAt, reauthenticatedAt, acceptedAt?, closedAt?, outcome? code | Distinct tenures as participants. Pending request confers no rights. Record confirmation and successful closure together. Expire after 24 hours (ARLS-009). Other terminal states provisional. |
 | IssueCounter · Issues | workspaceId as primary key, lastAllocated integer | Exactly one per Workspace from initialization through recovery. Start at zero for a fresh tenant. Monotonic across all Projects, lifecycle operations and prefix changes. |
 
 ```mermaid
@@ -177,7 +177,7 @@ One application use case owns each atomic outcome below. Use one TypeORM transac
 | Operation | Atomic outcome and competing writes |
 |---|---|
 | Create Workspace | Verify creator, insert Workspace, founding Owner, counter and both complete workflows including defaults. Validate before publishing. No Labels required. No partial tenant survives failure. |
-| Transfer | After Owner reauthentication, persist offer in one transaction. Await acceptance outside it. In a second transaction lock tenant, offer and tenures. Revalidate evidence, intended recipient, current Owner and active state. Demote former Owner to Admin, promote recipient and close offer together. Reject stale acceptance after removal, deletion or competing transfer. |
+| Transfer | After Owner reauthentication, persist offer in one transaction. Await acceptance outside it. In a second transaction lock tenant, offer and tenures. Check the 24-hour deadline and revalidate the intended recipient, current Owner and active state. The five-minute reauthentication limit applies at initiation (ISL-008, ARLS-009). Demote former Owner to Admin, promote recipient and close offer together. Reject stale acceptance after removal, deletion or competing transfer. |
 | Accept invitation | Lock offer and coordinate with email and role changes. Require matching verified email, active tenant, usable offer and authorized role. Admin may invite Member or Viewer, only Owner may grant Admin. Create fresh membership and consume offer together. Concurrent acceptance cannot duplicate membership. |
 | Leave or remove | Check hierarchy and Owner restrictions. End tenure and clear all matching Assignees and Leads including archived and recoverable work. Preserve authors and work. Concurrent assignment must finish before cleanup or see ended tenure. |
 | Create Issue | Validate tenant, family, workflow and assignments. Atomically increment that Workspace counter and take the returned value for the insert in the same transaction. Competing creators serialize on the counter. Publish only after commit. A rolled-back tentative value was never allocated. Treat uniqueness collisions as integrity failures. |
@@ -190,7 +190,7 @@ One application use case owns each atomic outcome below. Use one TypeORM transac
 
 Use expected revisions where stale user edits could overwrite intervening changes. Retry transient serialization failures or deadlocks only by replaying a safe whole operation with fresh checks. Unknown commit outcomes require reconciliation before retry. Exact isolation, retries and request deduplication remain design work.
 
-Keep network calls and human confirmation outside transactions. Dispatch invitation and identity email after commit. A delivery failure can leave durable state without notification. Durable handoff, retry, deduplication and delivery guarantees remain open. Never assume a database rollback can recall a message.
+Keep network calls and human confirmation outside transactions. Dispatch invitation and identity email after commit. A delivery failure can leave durable state without notification. For scheduled tasks apply INFRA-015 bounded retries and deduplication. Durable handoff, exact mechanisms and delivery guarantees remain open. Never assume a database rollback can recall a message.
 
 ## Dates, reads and candidate indexes
 
@@ -216,10 +216,10 @@ Workspace status boards use concrete statuses. Global boards group by system cat
 
 - **Archive** keeps work readable and requires unarchive before editing. Archive only the Project itself. Archive a parent with its children. Preserve independently archived timestamps. Unarchive reverses archive only. Child propagation and unarchive grants remain open.
 - **Soft deletion** records deletedAt without erasing archivedAt. Project deletion requires choosing between deleting associated Issues and detaching them as projectless families. Parent deletion requires choosing between deleting children and retaining them as independent roots. Never apply a universal delete cascade.
-- **Workspace deletion** requires Owner reauthentication and explicit confirmation. A tenant-level visibility gate can preserve memberships and data without rewriting individual deletion clocks. Restore previous memberships and data while preserving earlier departures and independent lifecycle states. Resolve unavailable Owners, deleted accounts and pending offers before affected restores.
+- **Workspace deletion** requires Owner reauthentication and explicit confirmation. A tenant-level visibility gate can preserve memberships and data without rewriting individual deletion clocks. Restore eligible memberships and data while preserving earlier departures, account terminations and independent lifecycle states. Resolve unavailable Owners, deleted accounts and pending offers before affected restores.
 - **Recovery** permits restoration within 30 days for Workspaces (Owner), Projects (Owner or Admin) and Issues (Owner, Admin or Member). Check the applicable deletion instant and authority at execution. Preserve archived state on restore. Validate related targets, hierarchy, statuses and membership eligibility before exposure. Do not infer automatic purge at expiry.
 - **Cascade evidence** may require a scoped operation UUID, cause, prior links and prior timestamps per affected record. Distinguish pre-existing states from changes caused by that operation. Never blindly clear descendant timestamps or overwrite subsequent moves. Resolve detached link recovery, independent child restoration, overlapping deadlines and unavailable targets before implementing those paths.
-- **Accounts** have a separate undecided recovery period. Session invalidation on deletion, email reuse, proof, anonymization, audit retention and permanent deletion remain open. Do not apply the business recovery window to identity data.
+- **Accounts** have an independently approved 30-day recovery window (ISL-011–014). Revoke sessions, end memberships, clear assignments and leads and preserve authorship. Require protected recovery, login and fresh invitations. Reserve email until expiry and applicable disposal. Proof, anonymization, audit retention and disposal mechanics remain open.
 
 ## Migration and recovery
 
@@ -231,13 +231,13 @@ Workspace status boards use concrete statuses. Global boards group by system cat
 
 ## Requirements traceability and reconciliation
 
-Read the [functional requirements](../product/functional-requirements.md), [domain model](../product/domain-model.md), [business rules](../product/business-rules.md) and [permission matrix](../product/roles-and-permissions.md) together. The following updates are needed when reconciling the [deferred register](../product/deferred-decisions.md) and earlier architecture questions. Product sources remain unchanged.
+Read the [functional requirements](../product/functional-requirements.md), [domain model](../product/domain-model.md), [business rules](../product/business-rules.md) and [permission matrix](../product/roles-and-permissions.md) together. See the [deferred register](../product/deferred-decisions.md) for remaining questions.
 
 | Trace | Settled here | Still open |
 |---|---|---|
 | FR-IAM, FR-USR, BR-AUTH, INV-010 | DA-015 and RDM-002 preserve authorship through tenure changes. RDM-009 separates typed settings. | DD-001–004 and DD-023. Security Architecture owns credential, session, token and recovery mechanics. Account erasure remains distinct from departure. |
 | WS-001–009, BR-WS, AUTHZ-001–010, INV-001–004 | RDM-001–004 settle ownership source, historical tenures, assignment targets and transfer persistence. | DD-005–009 offer policies, competing transfers, prefix collisions and old links, restore eligibility and limits. |
-| ISS-017, BR-WS-011, INV-ISS-011 | DA-005–006 and RDM-006 settle DD-015 allocation, gaps and non-reuse. Reconcile the domain model, AP-007 and backend open numbering language. Sequential means allocation order within a tenant, without a gapless guarantee. | Imports and disaster recovery evidence. |
+| ISS-017, BR-WS-011, INV-ISS-011 | DA-005–006 and RDM-006 settle DD-015 allocation, gaps and non-reuse. Sequential means allocation order within a tenant, without a gapless guarantee. | Imports and disaster recovery evidence. |
 | PRJ, ISS, BR-PRJ, BR-ISS, BR-DEL, INV-005–006 and INV-009 | DA-007–009 and RDM-008/011 settle lifecycle separation, calendar dates and derived progress. | DD-010–014 and DD-022 including rounding, all-deleted children, canceled parent effects, archived Project attachments, completion choices, restore conflicts and purge. |
 | DOM-CFG, BR-CFG, INV-007 | RDM-005/007 settle typed workflows and scoped references. | DD-016–017 seeds, normalization, cross-category replacement and historical configuration links. |
-| PS, VW, BR-PS, INV-008 | DA-008/010/013 and RDM-010 settle DD-018 date representation, DD-019 preference storage and DD-021 search platform. | DD-018–021 timezone defaults, overlap, view keys, reset, ordering, pagination, board conflicts, search fields and ranking. DD-024 requires measurements. DD-025 remains outside [MVP scope](../product/scope.md). |
+| PS, VW, BR-PS, INV-008 | DA-008/010/013 and RDM-010 settle DD-018 date representation, DD-019 preference storage and DD-021 search platform. | DD-018–021 timezone defaults, overlap, view keys, reset, ordering, cursor details, board conflicts, search fields and ranking. DD-024 requires measurements. DD-025 remains outside [MVP scope](../product/scope.md). |

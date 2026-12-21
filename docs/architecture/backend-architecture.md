@@ -35,7 +35,7 @@ The other seven business modules and the coordination described below are absent
 |---|---|
 | BMB-001 | Workspaces contains distinct lifecycle, membership, invitation, ownership and access responsibilities. |
 | BMB-002 | Workflows contains separate Issue Workflow and Project Workflow capabilities. |
-| BMB-003 | Workspaces owns access policies used by all consumers. Security Architecture defines enforcement details later. |
+| BMB-003 | Workspaces owns access policies used by all consumers. Security Architecture defines enforcement requirements. |
 | BMB-004 | Dedicated use cases explicitly coordinate complex cross-module operations and their transactions without reciprocal imports. |
 | BMB-005 | Personal Space aggregates authorized user-specific reads. All Issue mutations use the original Issues operations. |
 | BMB-006 | Specialized cross-domain reads are allowed for complexity or performance while preserving ownership, isolation, authorization and rule semantics. |
@@ -135,9 +135,9 @@ Entities represent stored state. Repositories load and persist it. A specialized
 2. **Authorize the operation.** Require verified product access. Workspaces applies current membership, role, actor-target restrictions and Workspace lifecycle. Each owner applies resource state and relationship rules. Check the actual resource and every referenced target in the same Workspace. Enforce scope before search, counting, grouping or pagination. Recheck delayed actions and writes against current grants. Role changes apply immediately. Project Lead grants no authority. A Viewer retains personal settings access.
 3. **Validate business state.** For example, Issues checks Start Date ≤ Due Date, current Assignee membership and matching parent Project, including no Project. Reject edits to archived records until unarchived. Ordinary reads exclude soft-deleted data. Restoration uses separate permissions and the 30-day window for Workspaces, Projects and Issues (INV-009). Workspace deletion requires Owner reauthentication and explicit confirmation.
 4. **Protect durable state.** Use appropriate PostgreSQL uniqueness and referential constraints alongside service checks, for example for active memberships and Workspace-scoped references. A successful precheck alone cannot prevent races. Plan reviewable migrations and recovery before changing persistence.
-5. **Map the result.** Select authorized fields explicitly, including nested results. For example, a membership response can display public profile details without returning account credentials or session data. Translate conflicts into predictable application outcomes. Exact HTTP representations remain open.
+5. **Map the result.** Select authorized fields explicitly, including nested results. For example, a membership response can display public profile details without returning account credentials or session data. Translate conflicts into predictable application outcomes. Use API-005–007 for DTOs and Problem Details. Feature payloads remain open.
 
-The application operation chooses which checks and changes must succeed together. Database infrastructure implements begin, commit and rollback. Within a TypeORM transaction all participating reads and writes, including those behind exported services, use repositories bound to its transaction manager. Do not fall back to a default repository or independently commit a nested step. Roll back the entire change on failure. Protect mutable preconditions through commit against concurrent actions. Isolation, locking, context propagation and retry choices remain open.
+The application operation chooses which checks and changes must succeed together. Database infrastructure implements begin, commit and rollback. Within a TypeORM transaction all participating reads and writes, including those behind exported services, use repositories bound to its transaction manager. Do not fall back to a default repository or independently commit a nested step. Roll back the entire change on failure. Protect mutable preconditions through commit against concurrent actions. From first workspace-scoped persistence, combine application authorization with PostgreSQL RLS. Set verified context locally to each transaction and use its manager throughout. Runtime must neither own protected tables nor bypass RLS. Keep Migration separate ([SECARCH-009, ARLS-001–004](security-architecture.md)). Isolation level, locking and retry details remain open.
 
 A bounded read may use one specialized query when service composition would cause excessive round trips or inconsistent totals. Agree projections and semantics with data owners, apply the same access predicates and avoid private entity imports. Keep mutations behind owner operations. A lost response leaves the write outcome uncertain. Check durable state before repeating a consequential action.
 
@@ -147,7 +147,7 @@ The examples place the dedicated coordinators at application composition except 
 
 ### 1. Create Workspace — FR-WS-001, FR-CFG-001
 
-**CreateWorkspace** checks the verified creator through Auth and Users. In one transaction Workspaces creates the Workspace and a single Owner membership for that actor. Workflows initializes both configurations against the new Workspace and Owner. Each required category has at least one status and each workflow has a valid default. Expose nothing partially initialized. No Label is required. An invitee can instead join directly. Prefix rules and initial status choices remain open (DD-007, DD-016).
+**CreateWorkspace** checks the verified creator through Auth and Users. In one transaction Workspaces creates the Workspace and a single Owner membership for that actor. Workflows initializes both configurations against the new Workspace and Owner. Each required category has at least one status and each workflow has a valid default. Issues initializes the dedicated IssueCounter in the same transaction. Expose nothing partially initialized. No Label is required. An invitee can instead join directly. Prefix rules and initial status choices remain open (DD-007, DD-016).
 
 ### 2. Remove Workspace Member — FR-MEM-006
 
@@ -159,11 +159,11 @@ The examples place the dedicated coordinators at application composition except 
 
 ### 4. Transfer Workspace Ownership — FR-WS-005
 
-**TransferWorkspaceOwnership** requires Auth evidence of current Owner reauthentication and acceptance by the intended other member. Workspaces retains the original Owner while waiting. Never hold a transaction open for human input. At acceptance revalidate both identities, current ownership, active membership and Workspace state. Atomically promote the recipient and demote the previous Owner to Admin. Preserve exactly one Owner and one role per membership. Ordinary role changes cannot perform this transfer. Offer expiry, eligibility details and competing requests remain open (DD-002, DD-006).
+**TransferWorkspaceOwnership** requires Auth evidence of current Owner reauthentication and acceptance by the intended other member. Workspaces retains the original Owner while waiting. Never hold a transaction open for human input. At acceptance revalidate both identities, current ownership, active membership and Workspace state. Atomically promote the recipient and demote the previous Owner to Admin. Preserve exactly one Owner and one role per membership. Ordinary role changes cannot perform this transfer. Offers expire after 24 hours (ARLS-009). Additional eligibility details and competing requests remain open (DD-002, DD-006).
 
 ### 5. Delete User Account — FR-IAM-010
 
-**DeleteUserAccount** verifies the authenticated actor's authority over their own account through Auth. Workspaces checks every active ownership, independent of the selected Workspace. Block deletion until each is transferred or the Workspace deleted. Couple this check and Users' soft deletion atomically against concurrent creation, transfer or restoration. Do not automatically delete shared work. Account retention, membership treatment, recovery, historical attribution and session invalidation remain unsettled. Revoking all sessions here is a proposal (DD-003, DD-008).
+**DeleteUserAccount** verifies the authenticated actor's authority over their own account through Auth. Workspaces checks every active ownership, independent of the selected Workspace. Block deletion until each is transferred or the Workspace deleted. Couple this check and Users' soft deletion atomically against concurrent creation, transfer or restoration. Do not automatically delete shared work. Apply ISL-011–014. Revoke all sessions, end memberships, clear assignments and leads and preserve authorship. Protected recovery within 30 days requires subsequent login and fresh invitations. Recovery proof and unavailable Owner handling remain open (DD-003, DD-008).
 
 ### 6. Replace an in-use status — FR-CFG-007
 
@@ -181,7 +181,7 @@ The examples place the dedicated coordinators at application composition except 
 - Today and Upcoming require assignment to the actor and exclude Completed and Canceled. Today matches Start Date today or Due Date today or overdue. Upcoming matches a future Start Date or Due Date. Use local calendar days.
 - Apply OR within a filter and AND across filters. Global boards group statuses by system category. A move selects a concrete status in the original Workspace and invokes the Issues transition operation with fresh authorization. Workspace boards use concrete statuses directly.
 
-Overlap, date semantics, pagination, board conflicts and search details remain open (DD-018–021).
+Use calendar dates in the personal timezone (DA-008). Overlap, cursor details, board conflicts and search details remain open (DD-018–021).
 
 ### 9. Calculate Project Progress — FR-PRJ-007
 
@@ -219,4 +219,4 @@ Consult the [quality objectives](../product/non-functional-requirements.md), [MV
 - Should individual coordinating providers stay at application composition or move into feature-specific registration as responsibilities grow? Preserve one-way imports either way.
 - Which module should host combined Workspace search and optimized cross-domain projections? The examples assume Issues supplies Issue projections and Projects owns the progress formula. Physical query placement and projection contracts remain open.
 - Where should credential-related writes divide between Auth and Users? How should Workspace-specific preference contexts behave after membership loss? The working split preserves account ownership and denies stale access.
-- Security Architecture must settle session, reauthentication and policy enforcement mechanisms (DD-001–004). Later persistence and API design must settle schemas, transaction propagation, concurrency-safe numbering (DD-015), failure contracts and bounded retrieval. No queue, cache or delivery guarantee is assumed.
+- Follow [Security](security-architecture.md) for identity and authorization, [Data](data-architecture.md) for atomic per-Workspace IssueCounter allocation and [API](api-architecture.md) for error and retrieval conventions. Replay classification, imports and detailed contracts remain open (DD-001–004, DD-015).

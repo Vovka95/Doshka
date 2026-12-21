@@ -1,6 +1,6 @@
 # Doshka product baseline
 
-Phase 2.8 · Approved product target · 20 December 2026
+Approved product target · Phase 3 reconciliation
 
 These documents consolidate the product owner's decisions from `product-context.md`. They govern intended behavior. Implementation evidence, measurements and audit findings belong separately. This baseline makes no claim about delivery or remediation.
 
@@ -23,6 +23,8 @@ These documents consolidate the product owner's decisions from `product-context.
 - [Deferred decisions](deferred-decisions.md) — open questions and examples.
 
 ## Decision policy
+
+Use [architecture](../architecture/README.md) for technical constraints and [ADRs](../adr/README.md) for rationale. The [decision register](deferred-decisions.md) separates approved refinements from outstanding questions. Audit findings describe implementation risks.
 
 **Approved** decisions govern future behavior. Later approvals supersede earlier checklists. **Derived** statements follow from approved rules and add no scope. **Proposed** examples need confirmation. **Deferred** questions remain open, including some details of MVP features. Post-MVP features have no delivery commitment.
 

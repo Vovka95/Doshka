@@ -217,9 +217,9 @@ Static inspection only. No audit report or finding identifiers were located in t
 | [Domain model](../product/domain-model.md), FR-WS, FR-MEM, FR-PS, BR-WS, BR-PS, [backend](backend-architecture.md) BMB-003, [API](api-architecture.md) API-007, ARE-003 | SECARCH-006–009 and ARLS-001–010 govern grant enforcement, disclosure, transaction context and lifecycle exceptions. |
 | [Principles](principles.md) AP-006–010, [system](system-architecture.md) SA-003–004, SA-009, [quality requirements](../product/non-functional-requirements.md) NFR-SEC-001–012 | Browser, abuse, logging and verification sections operationalize SECARCH-012–015 and ARLS-010. |
 
-Reconcile the [deferred register](../product/deferred-decisions.md) and earlier architecture handoffs in a separate documentation change.
+See the [deferred register](../product/deferred-decisions.md) for outstanding questions.
 
 - DD-001–002 now have registration and Session rules. Pending cleanup, split verification details, replay classification, lost-response recovery, exact activity signals, tab coordination protocol and access-change notification remain open.
-- DD-003–004 now have account retention, revocation, Membership, email reuse, password and proof rules. Update BR-AUTH-010, the deletion proposal and [Data Architecture](data-architecture.md) account deferrals. The account window is independently approved. Recovery proof, disposal mechanics, rate thresholds, challenge details and security record retention remain open.
+- DD-003–004 now have account retention, revocation, Membership, email reuse, password and proof rules. The account window is independently approved. Recovery proof, disposal mechanics, rate thresholds, challenge details and security record retention remain open.
 - DD-005–006 now have invitation and transfer deadlines and revalidation rules. Duplicate, cancellation, decline, outstanding request changes and confirmation UX still need decisions. DD-008 must respect terminated Memberships. Resolve unavailable Owners before restoring affected Workspaces.
-- Update backend, frontend and API references to pending security design. Physical RLS policies, privileged entry points, lock strategy, key management and topology-specific browser settings still need review. No earlier deferral authorizes weakening these controls.
+- Physical RLS policies, privileged entry points, lock strategy, key management and topology-specific browser settings still need review. No earlier deferral authorizes weakening these controls.

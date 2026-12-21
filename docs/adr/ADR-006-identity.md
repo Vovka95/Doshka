@@ -9,7 +9,7 @@ An abandoned signup must never let another party set credentials for a verified 
 
 ## Decision
 
-Verify email before password setup and activation. Throttle neutral resends and invalidate obsolete proofs. Hash and atomically consume single-use proofs lasting 24 hours for registration and 30 minutes for reset or email change. Require 15 characters, support at least 64, paste and password managers, block common or compromised passwords and avoid composition rules and scheduled changes. Use Argon2id and migrate bcrypt safely. Reset revokes all Sessions and requires Login. Bind sensitive reauthentication to the operation for at most five minutes.
+Verify email before password setup and activation. Throttle neutral resends and invalidate obsolete proofs. Hash and atomically consume single-use proofs lasting 24 hours for registration and 30 minutes for reset or email change. Require at least 15 characters for single-factor passwords, support at least 64, paste and password managers, block common or compromised passwords and avoid composition rules and scheduled changes. Use Argon2id and migrate bcrypt safely. Reset revokes all Sessions and requires Login. Bind sensitive reauthentication to the operation for at most five minutes.
 
 Block deletion for active Workspace Owners. Revoke Sessions, terminate Memberships, clear assignments and leads and preserve authorship. Allow 30 days for dedicated recovery followed by Login and new invitations. Reserve email until expiry and applicable disposal. Keep stable User identity for future OAuth/OIDC outside MVP. Never auto-link by email.
 

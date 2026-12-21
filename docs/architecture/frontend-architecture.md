@@ -288,6 +288,6 @@ Use the [functional catalog](../product/functional-requirements.md), [domain mod
 
 Consult [deferred decisions](../product/deferred-decisions.md) before implementing affected flows.
 
-- **Security Architecture** owns token, refresh, session termination, multi-tab behavior, reauthentication and access-change detection mechanisms (DD-001–004). Client cleanup applies when a change becomes known. The backend must enforce current grants immediately.
-- **API Architecture** owns exact endpoints, payloads, errors, contract generation and bounded retrieval conventions. Product decisions still govern date overlap, supported properties, stable ordering, preference schema and reset, Board destination and conflict UX, and search semantics (DD-018–021).
+- **Security Architecture** requires in-memory access tokens, protected HttpOnly refresh cookies, coordinated rotation and live session checks. Tab protocol and access-change notifications remain open (DD-001–004). Client cleanup applies when a change becomes known. The backend must enforce current grants immediately.
+- **API Architecture** defines errors, contract generation and bounded retrieval conventions. Feature endpoints and payloads remain open. Product decisions still govern date overlap, supported properties, ordering fields, preference keys and reset, Board destination and conflict UX, and search semantics (DD-018–021).
 - **Feature design** must resolve relevant invitation, ownership, lifecycle, hierarchy and configuration cases with the product owner (DD-005–017, DD-022). Theme defaults, language selection and measurement plans remain open (DD-023–024). Exact slice boundaries and browser paths can evolve with demonstrated needs.

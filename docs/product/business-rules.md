@@ -17,36 +17,41 @@ Apply these rules with [Roles and permissions](roles-and-permissions.md) and the
 | BR-AUTH-007 | Password change revokes other sessions and retains the current session. |
 | BR-AUTH-008 | Password reset revokes all active sessions and requires login again. |
 | BR-AUTH-009 | Email change requires reauthentication and verification of the new email. |
-| BR-AUTH-010 | Account deletion is soft deletion with a recovery period. Duration remains undecided. |
+| BR-AUTH-010 | Account deletion is soft deletion with a 30-day recovery period (ISL-011). |
 | BR-AUTH-011 | An account cannot be deleted while it owns active workspaces. Transfer ownership or delete those workspaces first. |
 | BR-AUTH-012 | Two-factor authentication is post-MVP. |
 
 **Derived security consequences**
 
-Registration and recovery must prevent unauthenticated takeover of existing accounts. Terminated sessions cannot be used to refresh access. Sensitive credentials/tokens must not be logged. Sensitive changes require server authorization. Exact token lifetimes, session-revocation mechanism and account recovery flow are technical/deferred decisions.
+Registration and recovery must prevent unauthenticated takeover of existing accounts. Terminated sessions cannot be used to refresh access. Sensitive credentials/tokens must not be logged. Sensitive changes require server authorization.
 
-**Proposal (DD-003)** — Account deletion revoking all sessions is a proposed explicit lifecycle rule for confirmation, not a new signed-off choice.
+**Approved [identity lifecycle](../architecture/security-architecture.md) (SECARCH-001–004, ISL-001–014)**
+
+- Verify email before password setup and activation. Resume pending registration through controlled resends. Apply ISL-003 password requirements and ISL-007 proof lifetimes.
+- Access tokens last 15 minutes subject to live session checks. Sessions end at one hour inactive or 24 hours absolute, whichever comes first. Coordinate rotating refresh tokens across tabs and revoke the affected session on confirmed replay.
+- Bind password reauthentication to the operation for at most five minutes. Password and email changes rotate current credentials and revoke other sessions. Verify the new address before switching, notify the old address and invalidate obsolete proofs. Reset ends all sessions and requires login.
+- Deletion revokes all sessions, blocks ordinary login, ends memberships and clears assignments and leads while preserving authorship. Protected restoration requires subsequent login and new invitations. Release email only after recovery expires and applicable deletion or anonymization completes. A new account inherits nothing.
 
 ## Workspace and membership
 
 | ID | Approved rule |
 |---|---|
-| BR-WS-001 | Invitation role is selected when creating the invitation, subject to role hierarchy. |
+| BR-WS-001 | Invitations expire after 7 days (ARLS-008). Invitation role is selected when creating the invitation, subject to role hierarchy. |
 | BR-WS-002 | Only an account with the matching verified email can accept an invitation. |
 | BR-WS-003 | Invited users can join after registration without creating their own workspace. |
 | BR-WS-004 | Removing a member preserves created data and historical authorship. |
 | BR-WS-005 | On removal, clear that member's assignments from all workspace issues while preserving authorship. |
 | BR-WS-006 | On removal, clear that member as Project Lead. |
 | BR-WS-007 | Rejoining requires a new invitation. Old roles are not automatically restored. |
-| BR-WS-008 | Ownership transfer requires reauthentication by current Owner and acceptance by new Owner. |
+| BR-WS-008 | Transfer requests expire after 24 hours (ARLS-009). Ownership transfer requires reauthentication by current Owner and acceptance by new Owner. |
 | BR-WS-009 | Workspace deletion requires reauthentication and explicit confirmation. |
-| BR-WS-010 | Workspace restoration restores its previous memberships and data. |
+| BR-WS-010 | Workspace restoration restores eligible previous memberships and data. Never revive departed or account-terminated memberships or independently deleted records. Block unresolved ownership cases (DD-008). |
 | BR-WS-011 | Changing workspace prefix updates all displayed issue identifiers while retaining their allocated numbers. |
 | BR-WS-012 | A user can exist in Personal Space with zero workspaces. |
 
 **Derived consequences**
 
-Transfer must never leave an active workspace with zero or multiple owners. Removing/leaving must prevent access and remove invalid active assignments. Do not reactivate memberships of previously departed users or deleted accounts without an explicit restoration policy. Those edge cases remain open.
+Transfer must never leave an active workspace with zero or multiple owners. Removing/leaving must prevent access and remove invalid active assignments. A returning user needs a fresh invitation and a new membership. DD-008 covers outstanding workspace recovery cases.
 
 ## Project and issue lifecycle
 
@@ -71,7 +76,7 @@ Transfer must never leave an active workspace with zero or multiple owners. Remo
 
 **Derived consequences**
 
-Archive and soft deletion are different lifecycle states. Delete/restore must honor permissions, hierarchy and workspace scope. Detailed restoration and existing independently archived child behavior are deferred. Account deletion retention is not automatically 30 days.
+Archive and soft deletion are different lifecycle states. Delete/restore must honor permissions, hierarchy and workspace scope. Detailed restoration and existing independently archived child behavior are deferred.
 
 ## Configuration
 

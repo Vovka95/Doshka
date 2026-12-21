@@ -54,13 +54,13 @@ The SPA presents responsive, accessible, online-first views and personal prefere
 
 Deploy one NestJS modular monolith as the primary backend. At the system level, its responsibilities are to validate requests, enforce identity and access rules, coordinate business operations, persist changes and initiate external effects. Organize business capabilities behind explicit internal interfaces without cycles or dependencies on private internals.
 
-For example, removing a member ends access and clears their Issue assignments and Project leadership in that Workspace while preserving their work and authorship (BR-WS-004–006). The backend must coordinate the whole outcome even under concurrent changes. This example leaves module ownership open.
+For example, removing a member ends access and clears their Issue assignments and Project leadership in that Workspace while preserving their work and authorship (BR-WS-004–006). The backend must coordinate the whole outcome even under concurrent changes. Workspaces owns access policy (BMB-003).
 
 ### SA-003 — Shared persistence and tenant isolation
 
 Use one shared PostgreSQL database and shared schema for multiple Workspaces within an environment. PostgreSQL stores persistent state through TypeORM. Combine application validation with persistent constraints and atomic changes where required.
 
-- **Access.** Workspace is the tenant boundary. For every operation, apply the [permission matrix](../product/roles-and-permissions.md) with current membership, role, actor, target and lifecycle restrictions in each affected Workspace. Client identifiers confer no authority. Role changes take effect immediately. Invitation, deletion and restoration use their limited authorization paths (INV-WS-009).
+- **Access.** Workspace is the tenant boundary. From first workspace-scoped persistence, combine application authorization with PostgreSQL RLS. Set verified context locally to each transaction and use its manager throughout. Runtime must neither own protected tables nor bypass RLS. Keep Migration separate ([SECARCH-009, ARLS-001–004](security-architecture.md)). For every operation, apply the [permission matrix](../product/roles-and-permissions.md) with current membership, role, actor, target and lifecycle restrictions in each affected Workspace. Client identifiers confer no authority. Role changes take effect immediately. Invitation, deletion and restoration use their limited authorization paths (INV-WS-009).
 - **Integrity.** Each Issue belongs to exactly one Workspace, even without a Project. Projects, parent Issues, statuses and labels must belong to the same Workspace as the referencing Issue. Parent and child share a Project or both have none. Ownership transfer must preserve exactly one Owner per active Workspace even under contention (INV-WS-001, INV-ISS-001–012).
 - **Personal Space.** Aggregate only the user's own currently authorized Issues, including in search. Keep assigned and created views distinct. Today and Upcoming use assignments and the user's timezone. Loss of access removes affected results. Personal Space works with zero Workspaces, creates no duplicate Issues and grants no extra rights. Personal view preferences remain private to their owner (INV-PS-001–006, BR-PS-001–009, BR-WS-012).
 
@@ -77,7 +77,7 @@ The SPA calls the backend REST API directly over HTTPS. MVP requires no separate
 
 Run background work within the backend initially. Preserve tenant scope and the operation's authorization and integrity requirements across delayed execution. Required invariants such as a single active Owner cannot depend on eventual best-effort cleanup.
 
-Before deferring work, assess the consequences of loss, delay, duplicate execution, restarts and partial failure. For example, if an invitation is recorded but email delivery fails, the stored invitation alone cannot establish delivery. Where loss is unacceptable, define how to detect and recover missed work and handle repeats safely before relying on asynchronous execution. Delivery guarantees, scheduling, retries and recovery mechanisms remain open. Introduce separate workers or queues only for demonstrated reliability, workload or operational needs.
+Before deferring work, assess the consequences of loss, delay, duplicate execution, restarts and partial failure. For example, if an invitation is recorded but email delivery fails, the stored invitation alone cannot establish delivery. Where loss is unacceptable, define how to detect and recover missed work and handle repeats safely before relying on asynchronous execution. Apply INFRA-015 for scheduling, bounded retries and restart recovery. Specific coordination and delivery mechanisms remain open. Introduce separate workers or queues only for demonstrated reliability, workload or operational needs.
 
 ### SA-006 — External integrations
 
@@ -95,7 +95,7 @@ Separate configuration, credentials, data and side effects across environments. 
 | Test | Use isolated data and credentials. Tests must run without production data, production credentials or real external side effects, including email delivery. |
 | Production | Use dedicated live resources and restricted access. Protect traffic with HTTPS for web communication, safeguard production data and verify backups through restoration exercises. |
 
-A separately hosted staging environment is outside the MVP commitment. Test provisioning remains open.
+A separately hosted staging environment is outside the MVP commitment. [INFRA-001–011](infrastructure-architecture.md) require local mail capture by default, disposable Test services per run, validated configuration, isolated secrets and human-approved releases.
 
 ### SA-008 — Intended production topology
 
@@ -112,14 +112,14 @@ Vercel serves the application assets. The running SPA initiates API requests dir
 
 Use consistent structured logs for operations, outcomes and failures. Correlation IDs connect related requests and events, including background processing. Track frontend and backend errors while excluding passwords, tokens and unnecessary personal or sensitive content from diagnostics. Health checks report service health. Uptime monitoring measures availability from outside the service.
 
-Evaluate observations against the [quality objectives](../product/non-functional-requirements.md), including 99.5% monthly availability. Verify recovery separately against RPO ≤ 24 hours and RTO ≤ 4 hours. Tooling, measurement boundaries, exclusions, alert thresholds and recovery drills remain open (DD-024).
+Evaluate observations against the [quality objectives](../product/non-functional-requirements.md), including 99.5% monthly availability. Verify recovery separately against RPO ≤ 24 hours and RTO ≤ 4 hours. Use Sentry and independent SPA and API uptime checks. Verify managed backups and supplement according to gaps (INFRA-012–014). Uptime vendor, measurement boundaries, exclusions, alert thresholds and recovery drills remain open (DD-024).
 
 ## Constraints, assumptions and deferred decisions
 
 - Plan for 1,000 registered users, up to 50 members and 10,000 Issues per Workspace. Treat 100 Projects per Workspace and 50 concurrent users as provisional workload assumptions. These figures establish neither hard limits nor measured capacity.
 - Evolve incrementally. Protect existing data with reviewable migrations and recovery plans. Prioritize risk-based checks of access revocation, cross-tenant references, concurrent writes and partial failures. Handle audit remediation separately. Stack replacements and microservice decomposition require justification and explicit approval.
-- Leave module and slice layouts, API contracts, session and authorization mechanisms, physical schema, tenant enforcement techniques, locking and Issue number allocation to later design.
-- Consult the [deferred decisions](../product/deferred-decisions.md) before designing affected flows. In particular, the 30-day restoration window for Workspaces, Projects and Issues establishes neither an account retention period nor a purge mechanism (BR-DEL-001, DD-003, DD-022). Board rollback, search semantics and pagination also remain open (DD-019–021).
+- Follow approved Backend and Frontend boundaries, [API conventions](api-architecture.md), [identity policies](security-architecture.md) and [atomic Issue allocation](data-architecture.md). Detailed layouts, feature contracts, physical schema and locking remain open.
+- ISL-011 independently approves 30 days for account recovery. Purge, Board interactions, search semantics and cursor details remain open (DD-003, DD-019–022).
 
 ## Decision traceability
 

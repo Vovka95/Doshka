@@ -9,7 +9,7 @@ Prefix edits change displayed keys and Project moves preserve numbering.
 
 ## Decision
 
-Address Issues by immutable UUID. Display the current Workspace prefix and allocated number. Atomically increment the dedicated Workspace IssueCounter and insert in one transaction with unique Workspace and number pairs. Publish after commit. Never recycle committed numbers, even after deletion. Rolled-back values were never allocated.
+Address Issues by immutable UUID. Display the current Workspace prefix and allocated number. Atomically increment the dedicated Workspace IssueCounter and insert in one transaction with unique Workspace and number pairs. Publish after commit. Allow gaps and never recycle committed numbers, even after deletion. Rolled-back values were never allocated.
 
 ## Alternatives Considered
 

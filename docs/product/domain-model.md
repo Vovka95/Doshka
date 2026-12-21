@@ -4,6 +4,8 @@
 
 See [Business rules](business-rules.md) for operational rules and [Deferred decisions](deferred-decisions.md) for open details. Invariant IDs follow the source order.
 
+For persistence see [RDM-001–011](../architecture/data-architecture.md). The Owner membership alone represents ownership. Rejoining creates a new membership. Assignee and Lead reference active same-workspace memberships. Shared Workflow and WorkflowStatus distinguish Issue and Project workflows. Separate archivedAt and deletedAt preserve lifecycle distinctions. Typed UserPreferences are distinct from validated JSONB ViewPreferences per user and context. Physical layouts remain provisional.
+
 ## Workspace and membership
 
 | ID | Approved decision |
@@ -61,7 +63,7 @@ Conceptual relationships (not a database schema): User ↔ Workspace through Mem
 - INV-PRJ-008 — Archiving preserves data.
 - INV-PRJ-009 — Deletion follows the explicit issue-handling choice.
 
-Proposed fields to validate during technical design: stable internal ID, name, description, optional lead, status, priority, dates, lifecycle and timestamps. Optional icon/color and exact field validation are not finalized.
+Projects have stable UUIDs (DA-001). Proposed field layout includes name, description, optional lead, status, priority, dates, lifecycle and timestamps. Optional icon/color and exact field validation are not finalized.
 
 ## Issue
 
@@ -83,7 +85,7 @@ Proposed fields to validate during technical design: stable internal ID, name, d
 | ISS-014 | Issues can move between projects in the same workspace or become projectless. |
 | ISS-015 | Issue duplication is post-MVP. |
 | ISS-016 | A single Issue entity is used. Labels can represent issue types. |
-| ISS-017 | Issue identifiers use consecutive allocated numbers within a workspace, e.g. DSK-1, DSK-2. |
+| ISS-017 | Issue identifiers use sequential allocated numbers (gaps allowed) within a workspace, e.g. DSK-1, DSK-2. |
 
 **Derived invariants**
 
@@ -100,7 +102,9 @@ Proposed fields to validate during technical design: stable internal ID, name, d
 - INV-ISS-011 — Unique allocated issue number per workspace.
 - INV-ISS-012 — Statuses/labels from same workspace.
 
-Stable internal identity must be distinguishable from the mutable human-readable identifier. Concurrency-safe allocation and gaps in numbering are design questions, not a storage prescription.
+[Data Architecture](../architecture/data-architecture.md) distinguishes stable UUIDs from mutable display identifiers. Allocate atomically through a dedicated IssueCounter per workspace with database uniqueness. Never reuse allocated numbers (DA-001, DA-005–006, RDM-006). Prefix uniqueness and old links remain open (DD-007).
+
+Under DA-008, Issue Start/Due and Project Start/Target are calendar dates. Timestamps represent UTC instants. Personal calculations use the user's timezone (DD-018).
 
 ## Configuration
 
@@ -156,4 +160,4 @@ An issue created by the user but assigned to another person can still appear in 
 | VW-008 | Board supports drag-and-drop status changes in MVP. |
 | VW-009 | Global Personal Space groups status by system category. Workspace status grouping uses concrete workflow statuses. |
 
-A context can be a workspace issue view, project issue view, or personal issue view. The exact filter types, preference keys, pagination and grouping behavior for non-status dimensions are deferred to feature design.
+A context can be a workspace issue view, project issue view, or personal issue view. The exact filter types, preference keys, cursor details, page limits and grouping behavior for non-status dimensions are deferred to feature design.

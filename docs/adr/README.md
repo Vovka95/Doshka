@@ -33,8 +33,8 @@ All sixteen records are Accepted. Rationale follows the cited constraints. Unles
 | [ADR-015](ADR-015-background-processing.md) | Background Processing Strategy | SA-005, INFRA-015, ARLS-006, ARLS-008–009, NFR-REL-001–004 |
 | [ADR-016](ADR-016-recovery.md) | Observability, Backup and Recovery | SA-009, INFRA-012–014, NFR-REC-001–002, NFR-OBS-001–005, NFR-AVL-001 |
 
-## Earlier deferrals
+## Approved refinements and remaining questions
 
-- [Security reconciliation](../architecture/security-architecture.md#traceability-and-reconciliation) records how ISL and ARLS narrow [DD-001–006 and DD-008](../product/deferred-decisions.md). BR-AUTH-010 and earlier account deferrals still describe retention as open. ISL-011 independently sets 30 days. Restoration cannot revive terminated Memberships.
+- [Security reconciliation](../architecture/security-architecture.md#traceability-and-reconciliation) records how ISL and ARLS narrow [DD-001–006 and DD-008](../product/deferred-decisions.md). BR-AUTH-010 reflects the independent 30-day account recovery window in ISL-011. Restoration cannot revive terminated Memberships.
 - [Data reconciliation](../architecture/data-architecture.md#requirements-traceability-and-reconciliation) narrows DD-015 and AP-007 on allocation. Imports remain open.
-- AP-006 and the system overview leave API details open that [API Architecture](../architecture/api-architecture.md) now specifies. Concrete routes, fields and limits still require design. Earlier security handoffs defer controls now specified by Security Architecture.
+- [API Architecture](../architecture/api-architecture.md) specifies the conventions behind AP-006. Detailed endpoint contracts, fields, cursor implementation and page limits remain open.
