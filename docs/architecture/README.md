@@ -14,6 +14,7 @@ The [Architecture Principles](principles.md) (AP-001 through AP-010) define the 
 
 [Security Architecture](security-architecture.md) records SECARCH-001 through SECARCH-015, ISL-001 through ISL-014 and ARLS-001 through ARLS-010. It defines identity, session, authorization and PostgreSQL isolation requirements, separates static risks from runtime evidence and tracks decisions that supersede earlier deferrals.
 
+[Infrastructure Architecture](infrastructure-architecture.md) records INFRA-001 through INFRA-015. It covers environment isolation, release approval, database operations, recovery, monitoring and agent permissions alongside current repository gaps.
 The [product baseline](../product/README.md) governs intended behavior and scope. The principles guide how to deliver that behavior. The [root README](../../README.md) provides project and stack context.
 
 ## Applying the principles
