@@ -61,7 +61,7 @@ For each increment compare its complete diff and new files to the authorized sco
 
 ### IPE-010 — Implementation Report
 
-Provide an **Implementation Walkthrough** for each increment. Scale detail to risk and explain any inapplicable items.
+Provide an **Implementation Walkthrough** for each increment. Focus on what changed, why and how it was verified. Scale detail to complexity and risk. Combine related fields when useful, cover all items below and briefly explain any that do not apply.
 
 1. Objective and approved scope.
 2. Files added, changed or removed and what changed.
@@ -78,6 +78,8 @@ Provide an **Implementation Walkthrough** for each increment. Scale detail to ri
 Distinguish implementation completed, verification completed, awaiting Human Review, owner accepted, owner committed and next increment authorization pending. Report only observed milestones. Never infer acceptance or a commit from readiness. Refresh the walkthrough after corrections and stop again for review.
 
 ### IPE-011 — Plan Persistence
+
+Keep handoffs compact and usable without prior chat history. Link to standing rules and include the task-specific requirements, decisions and evidence the recipient needs. For independent review use the [review handoff](agent-prompt-templates.md#independent-review-handoff).
 
 Simple plans can stay in chat or owner-maintained task notes. Persist justified complex, long-running or multi-session plans in an approved location. For a fresh session provide the [handoff](agent-prompt-templates.md) with the approved Commit Plan, completed increments and commits, decisions, verification evidence and gaps, current authorization, review and correction status, remaining increments and pending decisions or permissions. A handoff grants no authorization. Recheck instructions, state, context and approvals before resuming because evidence may have changed.
 

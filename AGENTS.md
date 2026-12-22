@@ -44,4 +44,6 @@ No Frontend test script, root api:test alias or unified verification script is c
 
 ## Completion
 
+Scale AI reports to task complexity and risk. Lead with the outcome, actionable findings, blockers and decisions the owner needs to make. Cite repository guidance and repeat approved decisions only when they affect the outcome. Summarize successful checks while retaining required evidence. Always include mandatory fields, material risks, failed checks and verification gaps. Provide more detail on request.
+
 Self-review each increment, provide the [Implementation Walkthrough](docs/development/implementation-workflow.md#ipe-010--implementation-report) and **stop for Human Review**. An explicit correction request covers only the requested changes within that increment. Reverify, refresh the walkthrough and stop for review again. The owner explicitly accepts before committing. Distinguish approved targets from observed implementation. See the [AI guide](docs/ai/README.md) and [instruction policy](docs/ai/agent-instructions.md).

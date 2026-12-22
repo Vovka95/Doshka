@@ -4,6 +4,8 @@
 
 Replace brackets and paste one prompt into Codex. The owner manually supplies the task identifier and description and performs all Git mutations. Use sanitized evidence. Repository instructions and separate operational permissions apply throughout.
 
+Apply the [reporting guidance](../../AGENTS.md#completion) to all prompts. Use the formats as coverage checklists. Group related fields and cite shared rules instead of repeating them.
+
 ## Daily prompts
 
 ### 1. Start a task
@@ -18,7 +20,7 @@ Discover applicable instructions and context. Investigate read-only, propose a c
 ### 2. Investigate read-only
 
 ~~~text
-Investigate [question] read-only. Trace relevant requirements, code and tests. Report evidence, uncertainties and options. Make no changes.
+Investigate [question] read-only. Trace relevant requirements, code and tests. Lead with findings and decisions needed, then give supporting evidence, uncertainties and options. Make no changes.
 ~~~
 
 ### 3. Refine a plan
@@ -52,7 +54,9 @@ Investigate [failure and evidence] read-only. Explain the cause, affected increm
 ### 6. Independent read-only review
 
 ~~~text
-Independently review [task, approved scope and evidence] read-only. For implementation, inspect the complete task diff from [dev baseline] to [reviewed revision] across all increments and dependencies. Reassess prior findings and relevant corrections. For standalone investigations assess the report and evidence. Report severity, location, evidence, impact, recommended correction, blockers and verification gaps.
+Independently review [review handoff] read-only. For implementation, inspect the complete task diff from [dev baseline] to [reviewed revision] across all increments and dependencies. Reassess prior findings and relevant corrections. For standalone investigations assess the report and evidence.
+
+Lead with your final readiness recommendation and rationale. Prioritize blockers, findings by severity and verification gaps. Give each finding's location, evidence, impact and recommended correction. Summarize successful checks together. Identify failed and skipped checks, reasons and residual risks.
 ~~~
 
 ### 7. Assess findings or authorize corrections
@@ -70,7 +74,7 @@ I authorize [specific corrections] only within uncommitted Increment [ID]. Stop 
 ### 8. Final verification
 
 ~~~text
-After all increments are committed, self-review the cumulative change against [task and acceptance criteria]. Verify interactions across increments with authorized checks. Report evidence, omissions, blockers, residual risk and Git state. Stop for mandatory independent read-only review before development PR creation. No corrections are authorized.
+After all increments are committed, self-review the cumulative change against [task and acceptance criteria]. Verify interactions across increments with authorized checks. Lead with blockers, failures, omissions and residual risk. Summarize successful checks with evidence and report Git state. Stop for mandatory independent read-only review before development PR creation. No corrections are authorized.
 ~~~
 
 ### 9. Resume in a fresh session
@@ -134,7 +138,7 @@ Owner decisions, plan approval and separate permissions:
 
 ### Implementation Walkthrough
 
-Use [IPE-010](implementation-workflow.md#ipe-010--implementation-report) after each increment and correction. Record only observed milestones.
+Use [IPE-010](implementation-workflow.md#ipe-010--implementation-report) after each increment and correction. Focus on changes, reasoning and verification. Record only observed milestones.
 
 ~~~text
 1. Increment ID, objective and approved scope:
@@ -158,7 +162,7 @@ Use [IPE-010](implementation-workflow.md#ipe-010--implementation-report) after e
 ~~~text
 [Severity] [Confirmed defect / potential risk / optional improvement] — [title]
 Location and evidence:
-Impact and recommended correction:
+Impact, blocking status and recommended correction:
 Verification or follow-up:
 ~~~
 
@@ -172,6 +176,20 @@ Review status, requested corrections and remaining unauthorized increments:
 Branch, files, existing work and progress:
 Decisions, checks, results and gaps:
 Blockers and next step:
+~~~
+
+### Independent review handoff
+
+Pair with prompt 6. Include enough context to review without chat history. Reference [review rules](code-review-and-release.md) and other standing guidance by section. For standalone investigations identify the report and supporting sources in place of Git revisions.
+
+~~~text
+Task, acceptance criteria, approved scope and exclusions:
+Task-specific decisions, constraints and approved deviations:
+Commit Plan, completed commits (SHAs) and affected paths:
+Exact dev baseline SHA and target SHA for the cumulative diff:
+Verification commands and actual results (local / CI), grouped successes:
+Failures, skipped checks, reasons, verification gaps and material risks:
+Prior findings, corrections to reassess, blockers and open decisions:
 ~~~
 
 ### Pull Request description
