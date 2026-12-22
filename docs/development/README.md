@@ -12,19 +12,30 @@ Standalone read-only investigations follow [TLO-008](task-lifecycle.md#tlo-008--
 4. The owner opens a fresh Codex session in the corresponding repository directory.
 5. The owner supplies the task identifier and manually copies the task description into a [starting prompt](agent-prompt-templates.md).
 6. The agent discovers instructions and [relevant context](../ai/context-guide.md).
-7. The agent investigates read-only and proposes an [implementation plan](implementation-workflow.md).
-8. The agent waits for explicit owner approval before any edit.
-9. The agent implements only the approved scope and performs authorized checks.
-10. The agent reviews the diff and reports verification evidence and gaps.
-11. The owner reviews the changes and performs relevant manual local testing.
-12. Obtain independent read-only AI review for complex or high-risk work. Use it elsewhere when helpful.
-13. Resolve findings or record allowed deferrals under the [review rules](code-review-and-release.md). Recheck corrections.
-14. The owner stages, commits and pushes the branch.
-15. The owner opens a PR into `dev`.
-16. Required development checks pass and the owner approves integration.
-17. The owner merges into `dev` and updates the task status according to the [task lifecycle](task-lifecycle.md).
-18. For a coherent completed block the owner prepares a release PR from `dev` to `main`.
-19. Verify the release candidate, obtain explicit owner approval, integrate into `main`, deploy under controlled conditions and run safe smoke checks.
+7. The agent investigates read-only, proposes a risk-based implementation plan with an ordered [Commit Plan](implementation-workflow.md#ipe-005--implementation-increments) and stops for explicit owner approval. A small task may have one increment.
+
+### Repeat for each increment
+
+1. The owner explicitly authorizes one named increment. Plan approval alone grants no permission to edit. The owner may approve the plan and authorize the first increment together.
+2. For each later increment, the owner must first accept and commit the previous increment before authorizing the next. The agent uses read-only Git inspection to confirm the commit matches the accepted changes and the working tree is clean. Stop on discrepancies.
+3. The agent implements only the authorized increment with its corresponding automated tests, runs authorized checks and self-reviews the diff and intermediate state.
+4. The agent provides an [Implementation Walkthrough](implementation-workflow.md#ipe-010--implementation-report) with verification evidence and gaps, then **stops for Human Review**.
+5. The owner reviews the diff and walkthrough and performs relevant local manual checks. If the owner explicitly requests corrections, the agent makes only those within the increment, repeats verification and self-review, updates the walkthrough and stops for another review.
+6. The owner explicitly accepts, stages and commits the increment. The agent waits for separate authorization before implementing another increment.
+
+### Review and integrate the complete task
+
+1. After all increments are committed, the implementing agent verifies the complete task against its acceptance criteria, including interactions across increments.
+2. Every implementation task, including documentation-only work, requires [independent read-only AI review](code-review-and-release.md#crd-001--independent-ai-code-review) of the cumulative diff from the appropriate `dev` baseline to the reviewed revision.
+3. Resolve and recheck all blocking findings before opening the development PR. Record permitted deferrals under [CRD-005](code-review-and-release.md#crd-005--review-resolution). For corrections, obtain approval of the revised Commit Plan, repeat the increment steps above, reverify the task and obtain independent reassessment.
+4. The owner pushes the branch and opens a PR into `dev`.
+5. Required development checks pass and the owner approves integration.
+6. The owner merges into `dev` and updates the task status according to the [task lifecycle](task-lifecycle.md).
+
+### Release a completed block
+
+1. The owner prepares a release PR from `dev` to `main`.
+2. Verify the release candidate, obtain explicit owner approval, integrate into `main`, deploy under controlled conditions and run safe smoke checks.
 
 ## Where to look
 
