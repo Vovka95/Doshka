@@ -2,11 +2,13 @@
 
 [Development guide](README.md) · [Review, report and PR formats](agent-prompt-templates.md) · [Testing and CI](../testing/test-infrastructure-and-ci.md)
 
-After [agent self-review](implementation-workflow.md) and reporting, the owner reviews and tests the change, obtains any independent review and verifies corrections before integration.
+Follow [implementation and self-review](implementation-workflow.md) for each increment, then Human Review under CRD-006 before each commit. Apply CRD-001 to the complete task before opening a development PR.
 
 ### CRD-001 — Independent AI Code Review
 
-Require a separate AI assessment for every complex or high-risk task, including consequential authorization, isolation or migration changes. For other work use it when uncertainty or regression exposure warrants a second assessment. A fresh review session helps challenge implementation assumptions.
+After the owner commits all increments, the implementing agent must self-review the cumulative change and verify the complete task against its acceptance criteria, including interactions across increments. Run applicable authorized checks and report results and gaps under CRD-008. Every implementation task, including single-increment and documentation-only changes, then requires independent read-only AI review before the owner opens a development PR into dev.
+
+For standalone read-only investigations, require independent review for complex or high-risk work, including consequential authorization, isolation or migration assessments. Otherwise use it when uncertainty or regression exposure warrants a second assessment. A fresh review session helps challenge implementation assumptions.
 
 ### CRD-002 — Review Mode
 
@@ -14,7 +16,7 @@ Supply the task, approved scope, review target and available evidence. Inspect w
 
 ### CRD-003 — Review Scope
 
-For repository changes, trace acceptance criteria through the diff and affected dependencies. For standalone read-only investigations, check the findings against the acceptance criteria and supporting evidence, including assumptions, limitations and unresolved questions. Assess correctness, scope, architecture, maintainability, security, data integrity, regressions and test coverage according to risk. Compare with [engineering standards](../engineering/README.md) and explicitly identify unverified paths.
+For repository changes, identify the reviewed revision and appropriate dev baseline (normally the merge base with dev). Trace acceptance criteria through the complete task diff across all commits, interactions between increments and affected dependencies. The latest commit or working tree alone is insufficient. For standalone read-only investigations, check the findings against the acceptance criteria and supporting evidence, including assumptions, limitations and unresolved questions. Assess correctness, scope, architecture, maintainability, security, data integrity, regressions and test coverage according to risk. Compare with [engineering standards](../engineering/README.md) and explicitly identify unverified paths.
 
 ### CRD-004 — Finding Severity
 
@@ -30,11 +32,15 @@ Classify confirmed defects, potential risks and optional improvements separately
 
 ### CRD-005 — Review Resolution
 
-Critical and High findings block merge until resolved and rechecked. Resolve other findings or explicitly defer them according to impact to related owner-managed backlog tasks. Record rationale and remaining risk. A deferral cannot waive a required gate. Corrections follow the approved planning process.
+Resolve and recheck all blocking findings, including Critical and High findings, before development PR creation. Blockers discovered later prevent merge until resolved and rechecked. Resolve other findings or explicitly defer them according to impact to related owner-managed backlog tasks. Record rationale and remaining risk. A deferral cannot waive a required gate.
+
+For corrections after commit, obtain owner approval for the revised Commit Plan and explicit authorization for each corrective increment. Repeat implementation, verification, Human Review and owner commit. Reverify the cumulative task and have the independent reviewer reassess the findings and affected interactions against the updated cumulative diff before proceeding.
 
 ### CRD-006 — Human Review and Testing
 
-The owner reviews every task and performs relevant local manual checks, scaling depth to complexity and risk. Exercise affected user journeys and failure paths where applicable. Record results so reviewers can distinguish manual evidence from automation.
+Before each increment commit the owner reviews the diff and Implementation Walkthrough, performs relevant local manual checks and explicitly accepts the increment or requests corrections. Scale review depth to risk. Exercise affected user journeys and failure paths where applicable. Record results separately from automation.
+
+An explicit owner correction request authorizes only the requested work within the current increment. Apply [IPE-007](implementation-workflow.md#ipe-007--plan-deviations) for material changes. Update tests, repeat affected verification and self-review, refresh the walkthrough and stop for repeated Human Review. The owner commits only after required corrections are verified and the owner explicitly accepts the result.
 
 ### CRD-007 — Definition of Done
 
@@ -43,7 +49,8 @@ Standalone read-only investigations follow [TLO-008](task-lifecycle.md#tlo-008--
 - [ ] Approved scope and acceptance criteria verified, including relevant negative cases.
 - [ ] Applicable design, engineering, security, data and documentation obligations met.
 - [ ] Relevant tests updated and verification evidence reviewed against required gates.
-- [ ] Self-review, owner review, applicable manual checks and required independent review complete.
+- [ ] Each increment explicitly authorized, verified, self-reviewed, explained in a walkthrough, reviewed by the owner with applicable manual checks, corrected as required, accepted and committed by the owner.
+- [ ] Cumulative task verification and independent read-only AI review completed before development PR creation, with blocking findings resolved and relevant corrections reassessed.
 - [ ] Findings resolved or permissibly deferred, with residual risk recorded and no blockers.
 - [ ] Required development PR checks passed for the reviewed revision and the owner approved integration.
 - [ ] Owner merged into dev.
@@ -54,7 +61,7 @@ Report each skipped, unavailable or failed check, reason, affected behavior and 
 
 ### CRD-009 — Pull Request Description
 
-Use the [PR template](agent-prompt-templates.md) to connect the task, summary, scope, decisions and verification results. Include relevant visual evidence, migration impact and residual risks. Redact sensitive data. Explain omissions so reviewers can assess readiness.
+Use the [PR template](agent-prompt-templates.md) to connect the task, summary, scope, decisions and verification results. Include relevant visual evidence, migration impact and residual risks. For development PRs include cumulative verification and independent review evidence, the reviewed revision, findings and their disposition. Redact sensitive data. Explain omissions so reviewers can assess readiness.
 
 ### CRD-010 — Git Ownership
 

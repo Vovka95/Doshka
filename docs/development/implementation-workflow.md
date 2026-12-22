@@ -8,7 +8,7 @@ Start with the manually supplied issue, [root instructions](../../AGENTS.md) and
 
 ### IPE-001 — Planning Complexity
 
-Choose by impact, uncertainty and dependencies. A one-line authorization change can require a Complex plan.
+Choose by impact, uncertainty and dependencies. A one-line authorization change can require a Complex plan. Every plan includes the ordered Commit Plan in IPE-005. A small task may use one concise increment.
 
 | Plan | Use when | Presentation |
 | --- | --- | --- |
@@ -18,11 +18,11 @@ Choose by impact, uncertainty and dependencies. A one-line authorization change 
 
 ### IPE-002 — Implementation Plan Structure
 
-Cover objective, relevant requirements, current implementation, affected areas, proposed changes, steps, verification, risks and required approvals at the chosen level of detail. **Stop and wait for explicit owner approval before any repository modification**, including documentation and automatic fixes. A task request alone grants no approval. Separate authorization still applies to restricted actions. The owner handles all Git mutations and task updates.
+Cover objective, relevant requirements, current implementation, affected areas, proposed changes, steps, verification, risks and required approvals at the chosen level of detail. **Before any repository modification, including documentation and automatic fixes, stop for two explicit owner decisions.** The owner approves the complete plan and authorizes implementation of one identified increment only. The owner may combine both decisions in one message for the first increment. Neither the initial request nor plan approval alone authorizes edits. Separate authorization still applies to restricted actions. The owner handles all Git mutations and task updates.
 
 ### IPE-003 — Affected Files
 
-Name known paths and modules so the owner can assess impact. Refine implementation details as evidence improves within approved boundaries. Respect explicit file limits and pause for unverified targets.
+For each increment name expected new and existing paths and modules so the owner can assess impact. Refine implementation details as evidence improves within approved boundaries. Respect explicit file limits and pause for unverified targets.
 
 ### IPE-004 — Design Alternatives
 
@@ -30,31 +30,56 @@ For significant architecture, security, persistence or other consequential choic
 
 ### IPE-005 — Implementation Increments
 
-Divide complex changes into coherent steps with intermediate checks. At critical boundaries confirm results and remaining approvals before proceeding so failed assumptions surface early.
+Begin the Commit Plan with a concise, ordered overview of all planned commits. Follow it with a specification for each increment that covers the following items.
+
+- Identifier, objective, scope and exclusions.
+- Dependencies, expected files and corresponding automated tests.
+- Verification criteria and expected intermediate repository state.
+- Proposed [Conventional Commit](../engineering/code-quality-and-tooling.md#cqt-008--commit-conventions) message.
+
+Choose cohesive changes the owner can understand and verify independently on top of earlier increments. Use responsibility, compatibility and reviewability to set boundaries without file or line quotas. Each increment corresponds to one atomic commit by default. Exceptions require explicit owner approval.
+
+Each completed increment must compile, remain internally consistent and meet its verification criteria within scope. Preserve existing consumers, architectural boundaries, security and data integrity. Obtain explicit owner approval for any intermediate limitation and document its impact, risk and intended resolution. No limitation waives mandatory gates.
+
+After the walkthrough, stop for [Human Review](code-review-and-release.md#crd-006--human-review-and-testing). Only after the owner accepts and commits the increment may the owner explicitly authorize the next one. Before starting it, inspect Git history, the previous commit and working tree read-only. Confirm the expected commit matches the accepted changes and the tree is clean. Stop on a mismatch, uncertainty or pending changes. A commit alone grants no authorization.
 
 ### IPE-006 — Test Implementation Order
 
-Under the [testing strategy](../testing/testing-strategy.md) (TPS-006), write a failing test first for critical business logic and reproducible bugs to demonstrate the defect or rule. Elsewhere use a pragmatic order and update relevant tests with behavior changes. Report blocked verification.
+Under the [testing strategy](../testing/testing-strategy.md) (TPS-006), write a failing test first for critical business logic and reproducible bugs to demonstrate the defect or rule. Elsewhere use a pragmatic order. Add or update automated tests in the same increment as the corresponding implementation. Cover later integration when it becomes available. If tests do not apply, explain why and specify the applicable validation. Report blocked verification under [CRD-008](code-review-and-release.md#crd-008--incomplete-verification).
 
 ### IPE-007 — Plan Deviations
 
-Minor implementation refinements may proceed within approved scope. Stop for significant deviations, explain the difference and obtain explicit approval of an updated plan. Follow the [specification change procedure](task-specifications.md) if requirements change.
+Minor refinements may proceed within the authorized increment. Stop for material changes to the Commit Plan, including changes to scope, sequencing or dependencies. Explain the impact and obtain explicit owner approval of the revised plan and authorization for the affected increment before continuing. Follow the [specification change procedure](task-specifications.md) if requirements change.
 
 ### IPE-008 — Verification Failures
 
-Investigate the cause, correct relevant failures within authorized scope and rerun affected checks. Preserve assertions and gates. Report unrelated failures and their impact separately so the owner can prioritize follow-up.
+Investigate the cause and obtain explicit owner authorization for corrective work. Correct only the authorized causes within the current increment and rerun affected checks. Preserve assertions and gates. Report unrelated failures and their impact separately so the owner can prioritize follow-up.
 
 ### IPE-009 — Agent Self-review
 
-Compare the complete diff and new files to scope and acceptance criteria. Check business rules, architecture, maintainability, security, data integrity, regressions and tests according to risk. Look for accidental edits and unsupported claims before handing off.
+For each increment compare its complete diff and new files to the authorized scope and acceptance criteria. Verify the expected intermediate state. For TypeScript changes inspect applicable project configurations and confirm which checks include affected source and test files. A successful build alone cannot establish test-file coverage. Check business rules, architecture, maintainability, security, data integrity, regressions and tests according to risk. Look for accidental edits and unsupported claims before handing off.
 
 ### IPE-010 — Implementation Report
 
-Use the [report format](agent-prompt-templates.md) to summarize changes, decisions, evidence, omissions, failures, residual risks and Git state. Separate local results from CI and outstanding [review gates](code-review-and-release.md) so the owner knows what remains.
+Provide an **Implementation Walkthrough** for each increment. Scale detail to risk and explain any inapplicable items.
+
+1. Objective and approved scope.
+2. Files added, changed or removed and what changed.
+3. Reasons for changes and key decisions.
+4. Architecture and responsibilities.
+5. Dependencies and data flow where applicable.
+6. Recommended file reading order and what to inspect.
+7. Automated verification, tests changed, commands and actual results. Separate local and CI evidence. Include failures, omissions, reasons and residual risks.
+8. Manual verification steps, prerequisites and expected outcomes.
+9. Deviations, blockers and unresolved issues.
+10. Review and commit readiness, including self-review, Git state, proposed message and outstanding gates.
+11. Overall Commit Plan progress by increment.
+
+Distinguish implementation completed, verification completed, awaiting Human Review, owner accepted, owner committed and next increment authorization pending. Report only observed milestones. Never infer acceptance or a commit from readiness. Refresh the walkthrough after corrections and stop again for review.
 
 ### IPE-011 — Plan Persistence
 
-Simple plans can stay in chat or owner-maintained task notes. Persist justified complex, long-running or multi-session plans in an approved location. For a fresh session provide the [handoff](agent-prompt-templates.md) with decisions, progress and pending permissions. Recheck instructions, state, context and approvals before resuming because evidence may have changed.
+Simple plans can stay in chat or owner-maintained task notes. Persist justified complex, long-running or multi-session plans in an approved location. For a fresh session provide the [handoff](agent-prompt-templates.md) with the approved Commit Plan, completed increments and commits, decisions, verification evidence and gaps, current authorization, review and correction status, remaining increments and pending decisions or permissions. A handoff grants no authorization. Recheck instructions, state, context and approvals before resuming because evidence may have changed.
 
 ### IPE-012 — Blocked Implementation
 
