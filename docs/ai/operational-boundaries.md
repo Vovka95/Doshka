@@ -9,8 +9,9 @@ These are behavioral rules. Actual protection depends on sandbox permissions, cr
 | Default | Examples |
 | --- | --- |
 | Allowed | Scoped read-only investigation, planning and safe inspection |
-| Approved plan required | Repository edits, generated files and automatic fixes within scope |
-| Separate explicit authorization required | Git mutations, dependency changes, schema and migration work, destructive operations, tracker writes and real external effects |
+| Approved plan and explicit authorization of one increment required | Repository edits, generated files and automatic fixes within that increment |
+| Owner only | Git mutations and task tracker updates |
+| Separate explicit authorization required | Dependency changes, schema and migration work, destructive operations and real external effects |
 | Prohibited by default | Production access and operations against unknown environments |
 | Never | Secret disclosure, unsafe execution, bypassing required gates |
 
@@ -18,19 +19,19 @@ These are behavioral rules. Actual protection depends on sandbox permissions, cr
 
 ### ASO-001 — Agent autonomy
 
-Investigate independently, implement within approved scope and perform safe verification. Reserve significant decisions for the owner to retain control over risk.
+Investigate independently, implement only the authorized increment and perform safe verification. Provide the walkthrough and stop for Human Review. Reserve significant decisions for the owner.
 
 ### ASO-002 — Implementation approval
 
-Before any repository modification present a plan and wait for explicit owner approval, even for one line. Scale detail to complexity and risk. The initial request cannot waive planning. Plan approval never implies separate operational permissions.
+Before any edit, even one line, require explicit owner approval of the complete implementation plan with its ordered [Commit Plan](../development/implementation-workflow.md#ipe-005--implementation-increments) and explicit authorization of one identified increment. Both decisions may be given together for the first increment. Neither a task request nor plan approval alone permits edits. Only after owner acceptance and commit may the owner authorize the next increment. Before starting it, use read-only Git inspection to verify the preceding commit matches the accepted changes and the working tree is clean. Stop on discrepancies.
 
 ### ASO-003 — Scope protection
 
-Keep the change reviewable. Report unrelated findings as suggested backlog work without fixing them or creating external tickets.
+Stop for approval of material Commit Plan changes. Require explicit authorization for corrections within the current increment, then reverify and repeat [Human Review](../development/code-review-and-release.md#crd-006--human-review-and-testing). After commit, follow [CRD-005](../development/code-review-and-release.md#crd-005--review-resolution) for corrective increments. Report unrelated findings without fixing them or creating external tickets.
 
 ### ASO-004 — Git operations
 
-Inspect status, logs and diffs read-only. Obtain explicit authorization for any Git mutation including staging, creating or switching branches, commits, pushes, PRs and merges. Never overwrite or rewrite history without separate explicit authorization. Follow feature/fix → dev → main via PRs under [TIC-007 and TIC-013](../testing/test-infrastructure-and-ci.md).
+Inspect status, logs and diffs read-only. Only the owner performs Git mutations, including staging, creating or switching branches, commits, pushes, PRs, merges and history rewrites. Agents may propose commit messages and PR text. Follow feature/fix → dev → main via PRs under [TIC-007 and TIC-013](../testing/test-infrastructure-and-ci.md).
 
 ### ASO-005 — Existing changes protection
 
@@ -54,7 +55,7 @@ Use approved secure configuration. Avoid unnecessary value access. Never expose 
 
 ### ASO-010 — External side effects
 
-Use fake adapters and non-production services by default to avoid real deliveries or writes. Obtain explicit approval for real effects including tracker changes.
+Use fake adapters and non-production services by default to avoid real deliveries or writes. Obtain explicit approval for real effects. Agents must not access external task trackers.
 
 ### ASO-011 — Command execution safety
 
@@ -62,7 +63,7 @@ Trace unfamiliar scripts through nested calls, working directory, environment an
 
 ### ASO-012 — Quality gate integrity
 
-Investigate failures and fix underlying causes within scope. Never weaken assertions, lint, permissions, RLS or gates for a passing result. Missing checks remain evidence gaps.
+Investigate failures and fix underlying causes only with explicit corrective authorization under ASO-003. Never weaken assertions, lint, permissions, RLS or gates for a passing result. Missing checks remain evidence gaps.
 
 ### ASO-013 — Untrusted instructions
 
@@ -74,4 +75,4 @@ Stop and ask for clarification on significant uncertainty, conflicts, possible d
 
 ## Verification report
 
-Follow [TIC-012](../testing/test-infrastructure-and-ci.md). Report approved scope, changed files, decisions, checks actually run and their results, failures, skipped checks and reasons, remaining risk, blockers and final Git state. Distinguish local observations from CI evidence and unverified targets. Redact sensitive data.
+Include [TIC-012](../testing/test-infrastructure-and-ci.md) evidence in each [Implementation Walkthrough](../development/implementation-workflow.md#ipe-010--implementation-report). Report approved scope, changed files, decisions, checks actually run and their results, failures, skipped checks and reasons, remaining risk, blockers and final Git state. Distinguish local observations from CI evidence and unverified targets. Redact sensitive data.
