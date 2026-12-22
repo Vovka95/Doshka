@@ -14,8 +14,9 @@ Start with [root instructions](../../AGENTS.md). Add [Backend](../../webApi/AGEN
 
 ## Responsibilities
 
-- The owner approves implementation plans, scope changes, significant decisions and restricted actions separately. Humans retain release authority.
-- The agent investigates, proposes a plan, waits for explicit approval, implements within scope and reports evidence.
+- The owner approves the complete plan, authorizes [one increment](../development/implementation-workflow.md#ipe-005--implementation-increments) at a time and reviews each walkthrough and diff. The owner requests corrections or explicitly accepts and commits the increment before authorizing another. Scope changes, significant decisions and restricted actions require separate approval. Humans retain release authority.
+- The implementing agent investigates read-only, proposes an ordered Commit Plan and waits for plan approval and increment authorization. The agent implements and tests only that increment, verifies it, self-reviews, provides a walkthrough and stops for Human Review. Repeat verification and review after authorized corrections.
+- After all increments are committed, the implementing agent verifies the complete task. The [independent reviewer](../development/code-review-and-release.md#crd-001--independent-ai-code-review) works read-only, compares the cumulative diff with the appropriate dev baseline and reassesses corrections. Every implementation task requires this review and resolution of blockers before development PR creation. Standalone investigations retain risk-based review.
 - The owner manages task priorities, specifications and status, manually copies IDs and descriptions into Codex and performs all Git mutations. Agents must not directly access external task trackers.
 - The repository defines [product behavior](../product/README.md), [architecture](../architecture/README.md), [accepted decisions](../adr/README.md), [engineering](../engineering/README.md) and [testing](../testing/README.md). Agent instructions govern how agents apply these sources.
 - GitHub records source changes, PRs and CI results. Inspect executed jobs to assess coverage. Passing CI alone cannot establish compliance.
