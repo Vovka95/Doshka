@@ -78,11 +78,24 @@ Use canonical HTTP or HTTPS origins without credentials, paths, trailing slashes
 
 ## Inspect Local authentication email
 
-With the API running against an approved Local database, set `MAIL_MODE=capture` and use a synthetic `EMAIL_FROM` such as `sender@example.invalid`. Unset the Resend settings. Use a synthetic account such as `person@example.invalid` for signup or an existing synthetic Local account for password recovery. The API startup log identifies the `Email capture directory`. Each successfully captured message is stored as a private JSON file named for its delivery ID. Its fields are `from`, `to`, `subject`, and rendered `html`.
+Before starting the API against an approved Local database, set `MAIL_MODE=capture` and use a synthetic `EMAIL_FROM` such as `sender@example.invalid`. Unset the Resend settings. Use a synthetic account such as `person@example.invalid` for signup or an existing synthetic Local account for password recovery. The API startup log identifies the `Email capture directory`. Each successfully captured message is stored as a private JSON file named for its delivery ID. Its fields are `from`, `to`, `subject`, and rendered `html`.
 
 For Compose, run `npm run docker:webApi` from the repository root. In that shell, use `ls` on the logged directory and open the selected `.json` file locally. For a host process, inspect the logged path on the host. Check the message subject and confirm the link targets your approved Local frontend before opening it. Keep message contents and proof links out of shared logs, screenshots, reports, and Git.
 
 Capture has no listener, forwarding, or provider client. Normal application shutdown removes the mailbox. After a crash, check the logged directory belongs to the stopped API instance, then remove that directory or discard its stopped container. Keep temporary mailboxes private throughout their lifetime.
+
+### Local Compose email smoke test
+
+Obtain authorization to start the services and write synthetic auth records. Before starting, verify the revision, container and port isolation, volume ownership, and an already migrated Local database at `database:5432/doshka_local` with the restricted `doshka_runtime` role. DSH-39 owns verification of the database identity and privileges. If the schema needs preparation, stop for the separately authorized migration path under DSH-41. Start only the required services through a reviewed Compose invocation that skips migrations. The legacy `npm run docker:dev` chains a migration inside Runtime.
+
+1. Start the Local API in capture mode. Sign up with a unique synthetic `.invalid` address. Inspect the captured message inside the API container and check the recipient, confirmation subject, and proof link to the approved Local frontend.
+2. Use the synthetic confirmation link, request password recovery for the same account, and verify a separate message with the expected recipient, reset subject, and Local reset link. Keep proof URLs and message bodies out of shared evidence.
+3. Record the API container identity and mailbox path. Use `docker compose stop doshka_web_api` with the same approved Compose project and file settings. Check that the API exited gracefully and that Compose retained the container and database volume.
+4. Use `docker compose start doshka_web_api` with the same settings. Confirm the container identity is unchanged, the previous mailbox path is absent, and the new mailbox is empty. Request another permitted recovery send and verify that it creates a message in the new mailbox. Respect any recovery cooldown. Treat a forced stop, a replaced container, or a temporary mount that disappears on stop as inconclusive cleanup evidence.
+
+**Verified at application level.** The focused Backend tests verify synthetic messages, private capture, and mailbox removal when the Nest application closes.
+
+**Outstanding at container level.** Normal Compose shutdown, mailbox removal during that shutdown, and capture after restarting the same container still require this smoke run. The run depends on DSH-39 verification of the Local database identity and Runtime privileges. It also depends on DSH-41 if the schema requires preparation, and on DSH-42 if a safe Local startup invocation has yet to be established for the target. Record any missing prerequisite before attempting the run.
 
 ## Verify Test email
 

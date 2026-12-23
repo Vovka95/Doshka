@@ -11,7 +11,7 @@ The diagrams and operating procedures describe the target. [Repository evidence]
 | Frontend | React via Vite | Disposable build or browser harness | Isolated review build | Vercel SPA |
 | Backend | Compose NestJS | Disposable per run | Dedicated non-production API | Render NestJS |
 | Database | Persistent local PostgreSQL | Fresh PostgreSQL per run | Isolated review database | Neon PostgreSQL |
-| Email | Mailpit by default | Fake or capture | Capture only | Resend |
+| Email | API-owned temporary mailbox | Fake or capture | Capture only | Resend |
 | Credentials | Developer-local | Run-specific | Review-scoped | Protected live service identities |
 | Data ownership | Developer, synthetic | Test runner, fixtures | Review owner, synthetic | Customer data under restricted custody |
 | DB roles | Local Runtime and Migration | Test Runtime and Migration, separate fixture setup | Review Runtime and Migration | Restricted Runtime, gated Migration |
@@ -35,7 +35,7 @@ flowchart LR
   subgraph Compose
     Web[React and Vite]
     API[NestJS] --> DB[PostgreSQL]
-    API --> Mail[Mailpit]
+    API --> Mail[Private temporary mailbox]
     Admin[Optional pgAdmin] --> DB
     LocalMigration[Local Migration role] --> DB
     DB --> Volume[Persistent local volume]
@@ -44,7 +44,7 @@ flowchart LR
 
 1. Select Local explicitly. Prepare untracked settings from reviewed placeholders, verify targets and mail capture, and identify existing volumes and their owner. Stop if the database or outbound effects are uncertain.
 2. Build from the repository root, start PostgreSQL and wait for readiness. Review pending migrations and preservation needs before applying approved changes with Local Migration. Seed only the intended development dataset with repeatable synthetic records. Preserve unrelated rows.
-3. Start capture, API and Vite. Check readiness, load the SPA, exercise a synthetic flow and inspect captured delivery locally. Run workspace lint and builds, then use the disposable test path below. Record revision, checks and sanitized failures.
+3. Start the API in capture mode and start Vite as needed. The API creates its mailbox during initialization. Check readiness and follow the [Local Compose smoke test](../development/environment-configuration.md#local-compose-email-smoke-test). Run workspace lint and builds, then use the disposable test path below. Record revision, checks and sanitized failures.
 4. Stop services while retaining data. Treat both database and administration volumes as valuable. Obtain explicit confirmation of the exact target and preservation plan before any destructive operation.
 
 **INFRA-003 — Email.** Route ordinary development mail into Mailpit or equivalent with no forwarding. Automated tests use fakes or capture. Only a separately authorized integration check may use live Resend outside Production. Require non-production credentials, synthetic content, an explicit recipient allowlist and bounded sends. Return to capture afterward. Never fall back to live mail on capture failure.
