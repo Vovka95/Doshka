@@ -15,6 +15,18 @@ type FailureReason =
     | 'database transport policy mismatch'
     | 'connection parameters forbidden'
     | 'mandatory channel binding unsupported'
+    | 'setting forbidden for this process'
+    | 'unapproved Local listener'
+    | 'unapproved frontend origin'
+    | 'cookie transport mismatch'
+    | 'unapproved cookie scope'
+    | 'invalid signing material'
+    | 'distinct signing keys required'
+    | 'unsupported lifetime'
+    | 'incompatible mail mode'
+    | 'invalid sender'
+    | 'invalid provider credential'
+    | 'selected adapter unavailable'
     | 'expected true or false'
     | 'expected a decimal port from 1 to 65535';
 
