@@ -85,6 +85,11 @@ export async function applyMigrations(
     }).initialize();
 
     try {
+        if (source.migrations.length === 0) {
+            throw new MigrationOperationError(
+                'Compiled artifact contains no migrations',
+            );
+        }
         const runner = source.createQueryRunner();
         try {
             // Set the path before calling unqualified functions or executing DDL.

@@ -1,4 +1,5 @@
 import { DataSource, MigrationExecutor } from 'typeorm';
+import { InitSchema1772654285985 } from '../../migrations/1772654285985-InitSchema';
 import { applyMigrations } from './migration-runner';
 
 const input = {
@@ -9,7 +10,11 @@ const input = {
         'postgres://doshka_migration:synthetic@database:5432/doshka_local',
 };
 
-function mockConnection({ matches = true, locked = true } = {}) {
+function mockConnection({
+    matches = true,
+    locked = true,
+    migrations = [new InitSchema1772654285985()],
+} = {}) {
     const events: string[] = [];
     const runner = {
         isTransactionActive: false,
@@ -49,6 +54,7 @@ function mockConnection({ matches = true, locked = true } = {}) {
         this: DataSource,
     ) {
         events.push('connect');
+        this.migrations.push(...migrations);
         return Promise.resolve(this);
     });
     jest.spyOn(DataSource.prototype, 'createQueryRunner').mockReturnValue(
@@ -71,6 +77,16 @@ function mockConnection({ matches = true, locked = true } = {}) {
 }
 
 afterEach(() => jest.restoreAllMocks());
+
+test('rejects an empty migration artifact before any query or history write', async () => {
+    const { events, runner, execute } = mockConnection({ migrations: [] });
+    await expect(applyMigrations(input)).rejects.toThrow(
+        'Compiled artifact contains no migrations',
+    );
+    expect(runner.query).not.toHaveBeenCalled();
+    expect(execute).not.toHaveBeenCalled();
+    expect(events).toEqual(['connect', 'disconnect']);
+});
 
 test.each([
     { ...input, DATABASE_URL: 'runtime-credential' },
