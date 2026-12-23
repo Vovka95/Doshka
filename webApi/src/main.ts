@@ -4,7 +4,10 @@ import { ValidationPipe } from '@nestjs/common';
 import cookieParser from 'cookie-parser';
 
 import { configurationDiagnostic } from './infrastructure/config/config-error';
-import { startApplication, startRuntime } from './infrastructure/config/startup';
+import {
+    startApplication,
+    startRuntime,
+} from './infrastructure/config/startup';
 
 void startRuntime(process.env, async (config) => {
     // Defer the provider graph and SDK imports until all startup checks pass.
