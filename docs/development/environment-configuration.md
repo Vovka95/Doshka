@@ -2,7 +2,7 @@
 
 [Local setup](../../README.md#local-development) · [Infrastructure policy](../architecture/infrastructure-architecture.md) · [Operational boundaries](../ai/operational-boundaries.md)
 
-**Current availability.** Local frontend development and synthetic configuration tests can run independently. Local API mail uses a temporary mailbox. API startup still requires verified Local database bindings. Production remains suspended under DSH-37. Configuration validation grants no authority to connect, migrate or deploy.
+**Current availability.** Local frontend development and synthetic configuration tests can run independently. Local API mail uses a temporary mailbox. API startup still requires verified Local database bindings. Production remains suspended. See [trusted policies](#trusted-policies) and [database restrictions and evidence](database-role-provisioning.md#restrictions-and-evidence) for the current blockers. Configuration validation grants no authority to connect, migrate or deploy.
 
 ## Select the environment
 
@@ -74,7 +74,7 @@ Both processes require a complete `postgres` or `postgresql` URL with explicit u
 | `EMAIL_FROM` | Required sender address except in fake mode, which defaults to `sender@example.invalid`. Outside Production, any supplied sender must end in `.invalid`. |
 | `RESEND_API_KEY` | Required only for Production delivery. Forbidden in Local and Test, even if empty. Omit `RESEND_BASE_URL` and `RESEND_USER_AGENT` everywhere. |
 
-Use canonical HTTP or HTTPS origins without credentials, paths, trailing slashes, queries, fragments or wildcards. Production requires HTTPS. Browser security verification remains with A04-08.
+Use canonical HTTP or HTTPS origins without credentials, paths, trailing slashes, queries, fragments or wildcards. Production requires HTTPS. Browser verification remains pending for the intended topology, cookie delivery and clearing, credentialed CORS and CSRF protections. Follow the [browser security requirements](../architecture/security-architecture.md#browser-abuse-protection-and-security-events).
 
 ## Inspect Local authentication email
 
@@ -86,7 +86,7 @@ Capture has no listener, forwarding, or provider client. Normal application shut
 
 ### Local Compose email smoke test
 
-Obtain authorization to start the services and write synthetic auth records. Before starting, verify the revision, container and port isolation, volume ownership, and an already migrated Local database at `database:5432/doshka_local` with the restricted `doshka_runtime` role. DSH-39 owns verification of the database identity and privileges. If the schema needs preparation, stop for the separately authorized migration path under DSH-41. Start only the required services through a reviewed Compose invocation that skips migrations. The legacy `npm run docker:dev` chains a migration inside Runtime.
+Obtain authorization to start the services and write synthetic auth records. Before starting, verify the revision, container and port isolation, volume ownership, and the identity of the Local database at `database:5432/doshka_local`. Confirm that the reviewed schema is already applied and that `doshka_runtime` has the [required effective privileges](database-role-provisioning.md#role-and-grant-requirements) on that target. If the schema needs preparation, stop until a dedicated Migration path is reviewed and execution is separately authorized. Start only the required services through a reviewed Compose invocation that skips migrations. The legacy `npm run docker:dev` chains a migration inside Runtime.
 
 1. Start the Local API in capture mode. Sign up with a unique synthetic `.invalid` address. Inspect the captured message inside the API container and check the recipient, confirmation subject, and proof link to the approved Local frontend.
 2. Use the synthetic confirmation link, request password recovery for the same account, and verify a separate message with the expected recipient, reset subject, and Local reset link. Keep proof URLs and message bodies out of shared evidence.
@@ -95,7 +95,7 @@ Obtain authorization to start the services and write synthetic auth records. Bef
 
 **Verified at application level.** The focused Backend tests verify synthetic messages, private capture, and mailbox removal when the Nest application closes.
 
-**Outstanding at container level.** Normal Compose shutdown, mailbox removal during that shutdown, and capture after restarting the same container still require this smoke run. The run depends on DSH-39 verification of the Local database identity and Runtime privileges. It also depends on DSH-41 if the schema requires preparation, and on DSH-42 if a safe Local startup invocation has yet to be established for the target. Record any missing prerequisite before attempting the run.
+**Outstanding at container level.** Normal Compose shutdown, mailbox removal during that shutdown, and capture after restarting the same container still require this smoke run. Record any missing prerequisite before attempting the run.
 
 ## Verify Test email
 
@@ -105,7 +105,7 @@ Use `APP_ENV=test`, `NODE_ENV=test`, and `MAIL_MODE=fake` for a Test runtime wit
 
 - **Missing or incompatible setting** — Check the named input and its source. Do not print configuration objects or connection strings.
 - **Capture unavailable** — Check that the API process can create and write to its private temporary directory. A failed capture returns a delivery failure and writes a diagnostic without message content.
-- **Migration cannot start** — The legacy `docker:dev` command chains a migration inside Runtime. DSH-41 owns separate execution and DSH-42 owns safe Local commands. Do not inject Migration authority, enable synchronization or reset volumes to make startup pass.
+- **Migration cannot start** — The legacy `docker:dev` command chains a migration inside Runtime. Follow the startup prerequisites in the [Local Compose smoke procedure](#local-compose-email-smoke-test) and the [database provisioning procedure](database-role-provisioning.md#provision-a-fresh-database). Do not inject Migration authority, enable synchronization or reset volumes to make startup pass.
 - **Frontend loads but API requests fail** — Frontend readiness does not establish API readiness. Keep the approved origin and investigate the API failure.
 
 ## Focused verification
@@ -127,4 +127,4 @@ npm run test -w webApi -- --runInBand --runTestsByPath \
 VITE_APP_ENV=test VITE_API_URL=https://api.doshka.invalid npm run web:build
 ~~~
 
-These checks use synthetic settings, a temporary mailbox, and mocks. Live provider delivery, TLS, resource identity, and container readiness require separate evidence. Keep the full HTTP suite disabled pending isolated Test infrastructure and explicit authorization under A02-01 and A02-02.
+These checks use synthetic settings, a temporary mailbox, and mocks. Live provider delivery, TLS, resource identity, and container readiness require separate evidence. Keep the full HTTP suite out of routine verification until it has validated application registration, an isolated disposable HTTP Test harness, and explicit authorization to run. See the [HTTP suite evidence and Test isolation requirements](../testing/test-infrastructure-and-ci.md#repository-evidence).
