@@ -42,6 +42,7 @@ Run the npm commands from the repository root using Docker Compose and a Node.js
 | `npm run docker:dev` | Starts the base stack detached and uses the existing prepared database. The migration overlay is excluded. |
 | `npm run docker:stop` | Takes down the containers and network. The PostgreSQL and pgAdmin named volumes persist. |
 | `npm run docker:ps` / `npm run docker:logs` | Lists services / follows service logs. |
+| `npm run docker:doctor` | Reports Local prerequisite, configuration, and Docker metadata checks. |
 | `npm run docker:build` / `npm run docker:build:no-cache` | Builds Local application images with the normal cache / with the cache disabled. |
 | `npm run docker:db:start` | Starts just PostgreSQL for separately authorized provisioning. |
 | `npm run docker:db` | Opens `psql` in the `database` service with its configured initialization login and database. Keep SQL within your authorized operation. |
@@ -50,6 +51,20 @@ Run the npm commands from the repository root using Docker Compose and a Node.js
 | `npm run docker:migration:run` | Runs the dedicated Migration service only after separate authorization and target verification. |
 
 Compose now derives container names from the project and service names. Use service keys for shell and diagnostics. Before adopting these commands, check the existing stack and volume ownership using the approved old context and Compose project. The previous default project was `infrastructure`. Its `infrastructure_db_data` and `infrastructure_pgadmin_data` volumes are reused when their ownership matches. If you previously used a different project name or checkout, stop and identify its volumes and recovery path before starting the new project. Moving data to a new project is a separate operation. The new project can start with empty volumes if it cannot see the old ones.
+
+### Diagnose the Local stack
+
+Run `npm run docker:doctor` from the repository root, including on a new checkout before creating Local configuration. It checks the Node configuration parser, Docker CLI and Compose availability, the selected Docker socket, and Linux daemon reachability. It reports missing infrastructure and Backend settings files, infrastructure setting errors, and configured port conflicts with other Docker projects when publication metadata is available. It also reports the expected Compose volume labels, container state, and any reported container health.
+
+Resolve each `BLOCKED` item before retrying. A blocked check returns a nonzero exit code. Absent volumes and stopped or absent containers are informational. Docker metadata cannot establish daemon or volume ownership, host-wide port availability, or database authentication and schema readiness. Doctor reports these checks as `UNVERIFIED`. It does not connect to application services or the database.
+
+### Managed Local setup contract
+
+Managed setup is an approved design for later increments. Use the existing [provisioning procedure](database-role-provisioning.md#provision-a-fresh-database) until `docker:setup` is available.
+
+- The managed store will use owner-only, per-user files outside the checkout on macOS, Linux, and Windows through WSL 2 with Docker Desktop Linux containers. Permission-protected files are approved for Local-only credentials without mandatory encryption at rest. Generate independent credentials and deliver them only to the service or one-shot process that needs them. Keep values out of logs, tracked files, process arguments and build inputs. Existing files and credentials must never be silently overwritten or rotated.
+- Setup may provision positively identified fresh Local environments and resume recognized partial states after explicit operator approval for privileged database changes. Prepared environments require no changes. Unknown, conflicting, and legacy states require operator-led review and recovery. Setup cannot adopt environments, repair credentials, reset databases, or delete volumes automatically.
+- Setup may invoke the existing one-shot Migration service after separate, explicit operator confirmation of the exact Local target and reviewed migration batch. The approved manifest must correspond to the same built artifact that executes the migration. The standalone Migration command remains available. Routine `docker:dev` startup never runs migrations.
 
 ### Use pgAdmin with a custom PostgreSQL username
 

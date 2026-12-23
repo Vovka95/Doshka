@@ -62,6 +62,7 @@ Run from the repository root. Check [root](package.json), [Frontend](webClient/p
 | Command | Effect |
 | --- | --- |
 | `npm run docker:ps` / `npm run docker:logs` | List Local services / follow their logs |
+| `npm run docker:doctor` | Check Local prerequisites, configuration, and Docker metadata. [Diagnostic checks](docs/development/environment-configuration.md#diagnose-the-local-stack) |
 | `npm run docker:stop` | Remove Local containers and the project network while retaining named volumes |
 | `npm run docker:db` | Open `psql` in the Local `database` service with its configured initialization login |
 | `npm run web:ci` / `npm run api:ci` | Install workspace dependencies including dev dependencies. Install scripts may run |

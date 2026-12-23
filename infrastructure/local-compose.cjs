@@ -3,6 +3,7 @@ const { readFileSync } = require('node:fs');
 const { resolve } = require('node:path');
 const { createInterface } = require('node:readline/promises');
 const { parseEnv } = require('node:util');
+const { doctor } = require('./local-doctor.cjs');
 
 const root = resolve(__dirname, '..');
 const project = 'infrastructure';
@@ -49,6 +50,11 @@ function loadSettings() {
     } catch {
         throw new Error('Could not read infrastructure/.env. Use infrastructure/.env.example as the template.');
     }
+    validateSettings(settings);
+    return Object.fromEntries(requiredSettings.map((key) => [key, settings[key]]));
+}
+
+function validateSettings(settings) {
     for (const key of requiredSettings) {
         if (!settings[key]?.trim() || /^<.*>$/.test(settings[key])) {
             throw new Error(`Set ${key} in infrastructure/.env before using Local Docker commands.`);
@@ -62,7 +68,6 @@ function loadSettings() {
         || new Set(ports).size !== ports.length) {
         throw new Error('Local Docker host ports must be distinct integers from 1 to 65535.');
     }
-    return Object.fromEntries(requiredSettings.map((key) => [key, settings[key]]));
 }
 
 function run(executable, args, env, capture = false) {
@@ -94,11 +99,7 @@ async function confirmRemoval(context) {
     }
 }
 
-async function main() {
-    const [command, ...args] = process.argv.slice(2);
-    if (!commands.has(command) || args.length) {
-        throw new Error('Select a supported Local Docker command without additional arguments.');
-    }
+function validateOverrides() {
     for (const [key, value] of Object.entries(process.env)) {
         if (key.startsWith('COMPOSE_') || key === 'DOCKER_HOST' || requiredSettings.includes(key)) {
             throw new Error(`Unset ${key}. Local Docker target settings are managed by this command.`);
@@ -107,20 +108,36 @@ async function main() {
             throw new Error(`Unset ${key} or set it to local before using Local Docker commands.`);
         }
     }
+}
+
+function localContext(queryDocker) {
+    const context = queryDocker(['context', 'show']);
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(context)) {
+        throw new Error('Could not identify the Docker context.');
+    }
+    const endpoint = queryDocker(['context', 'inspect', context, '--format', '{{.Endpoints.docker.Host}}']);
+    if (!endpoint.startsWith('unix:///') || !endpoint.endsWith('.sock')) {
+        throw new Error('Local Docker commands require a Docker context with a local Unix socket.');
+    }
+    return context;
+}
+
+async function main() {
+    const [command, ...args] = process.argv.slice(2);
+    if ((!commands.has(command) && command !== 'doctor') || args.length) {
+        throw new Error('Select a supported Local Docker command without additional arguments.');
+    }
+    validateOverrides();
+    if (command === 'doctor') {
+        return doctor({ root, project, volumeNames, envFile, validateSettings, localContext });
+    }
 
     const settings = loadSettings();
     const env = { ...process.env, ...settings };
     if (command !== 'migration:run') {
         delete env.MIGRATION_DATABASE_URL;
     }
-    const context = run('docker', ['context', 'show'], env, true);
-    if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(context)) {
-        throw new Error('Could not identify the Docker context.');
-    }
-    const endpoint = run('docker', ['context', 'inspect', context, '--format', '{{.Endpoints.docker.Host}}'], env, true);
-    if (!endpoint.startsWith('unix:///') || !endpoint.endsWith('.sock')) {
-        throw new Error('Local Docker commands require a Docker context with a local Unix socket.');
-    }
+    const context = localContext((args) => run('docker', args, env, true));
 
     if (command === 'pgAdmin') {
         return run('open', [`http://localhost:${settings.PGADMIN_PORT}`], env);

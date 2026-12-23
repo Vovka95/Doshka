@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
-const { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
+const { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
@@ -9,9 +9,13 @@ const { scripts } = require('../../package.json');
 function fixture(t) {
     const directory = mkdtempSync(path.join(tmpdir(), 'doshka-local-compose-'));
     t.after(() => rmSync(directory, { recursive: true, force: true }));
-    const runner = path.join(directory, 'local-compose.cjs');
-    const envFile = path.join(directory, '.env');
+    const infrastructure = path.join(directory, 'infrastructure');
+    const runner = path.join(infrastructure, 'local-compose.cjs');
+    const envFile = path.join(infrastructure, '.env');
     const callsFile = path.join(directory, 'calls.jsonl');
+    const mockFile = path.join(directory, 'mock.json');
+    mkdirSync(infrastructure);
+    mkdirSync(path.join(directory, 'webApi'));
     const settings = [
         'FRONTEND_PORT=5173',
         'PORT=4000',
@@ -20,17 +24,47 @@ function fixture(t) {
         'DATABASE_USERNAME=synthetic_admin',
         'DATABASE_PASSWORD=synthetic_password',
         'PGADMIN_PORT=15050',
-        'PGADMIN_EMAIL=admin@example.invalid',
+        'PGADMIN_EMAIL=pgadmin@example.com',
         'PGADMIN_PASSWORD=synthetic_pgadmin_password',
     ].join('\n');
     copyFileSync(path.join(__dirname, '..', 'local-compose.cjs'), runner);
+    copyFileSync(path.join(__dirname, '..', 'local-doctor.cjs'), path.join(infrastructure, 'local-doctor.cjs'));
     writeFileSync(envFile, settings);
+    writeFileSync(path.join(directory, 'webApi', '.env.backend'), 'JWT_SECRET=synthetic_backend_canary');
     writeFileSync(path.join(directory, 'docker'), `#!${process.execPath}
-const { appendFileSync } = require('node:fs');
+const { appendFileSync, readFileSync } = require('node:fs');
+const path = require('node:path');
 const args = process.argv.slice(2);
-appendFileSync(process.env.CALLS_FILE, JSON.stringify(args) + '\\n');
+const mock = JSON.parse(readFileSync(path.join(__dirname, 'mock.json'), 'utf8'));
+appendFileSync(path.join(__dirname, 'calls.jsonl'), JSON.stringify(args) + '\\n');
 if (args[0] === 'context') {
-    console.log(args[1] === 'show' ? 'fixture' : process.env.FIXTURE_ENDPOINT);
+    console.log(args[1] === 'show' ? 'fixture' : mock.endpoint);
+} else if (mock.doctor) {
+    if (process.env.MIGRATION_DATABASE_URL || process.env.DATABASE_PASSWORD || process.env.PGADMIN_PASSWORD) {
+        appendFileSync(path.join(__dirname, 'calls.jsonl'), '["unexpected credential binding"]\\n');
+        process.exit(99);
+    }
+    const command = args[2];
+    if (command === 'compose' && args[3] === 'version') {
+        console.log('fixture-compose');
+        if (mock.doctor.composeFailure) {
+            process.exitCode = 1;
+        }
+    } else if (command === 'info') {
+        console.log(mock.doctor.os || 'linux');
+        if (mock.doctor.daemonFailure) {
+            console.error('synthetic_daemon_error_secret');
+            process.exitCode = 1;
+        }
+    } else if (command === 'volume' && args[3] === 'ls') {
+        console.log(mock.doctor.volumes || '');
+    } else if (command === 'volume' && args[3] === 'inspect') {
+        console.log(mock.doctor.labels || 'infrastructure|db_data');
+    } else if (command === 'ps') {
+        console.log(args.includes('-a') ? mock.doctor.containers || '' : mock.doctor.ports || '');
+    } else {
+        process.exitCode = 99;
+    }
 } else {
     console.log(process.env.MIGRATION_DATABASE_URL ? 'migration binding supplied' : 'no migration binding');
 }
@@ -48,8 +82,9 @@ require('node:readline/promises').createInterface = () => ({
 });
 `);
     return {
-        run(command, { endpoint = 'unix:///fixture/docker.sock', answer, env = {}, args = [] } = {}) {
+        run(command, { endpoint = 'unix:///fixture/docker.sock', answer, env = {}, args = [], doctor } = {}) {
             writeFileSync(callsFile, '');
+            writeFileSync(mockFile, JSON.stringify({ endpoint, doctor }));
             const result = spawnSync(process.execPath, [
                 ...(answer === undefined ? [] : ['--require', fakeTerminal]),
                 runner,
@@ -58,7 +93,7 @@ require('node:readline/promises').createInterface = () => ({
             ], {
                 cwd: tmpdir(),
                 encoding: 'utf8',
-                env: { PATH: directory, CALLS_FILE: callsFile, FIXTURE_ENDPOINT: endpoint, FIXTURE_ANSWER: answer, ...env },
+                env: { PATH: directory, FIXTURE_ANSWER: answer, ...env },
             });
             const calls = readFileSync(callsFile, 'utf8').trim();
             return {
@@ -68,6 +103,10 @@ require('node:readline/promises').createInterface = () => ({
         },
         changeSetting(previous, replacement) {
             writeFileSync(envFile, settings.replace(previous, replacement));
+        },
+        removeSettings() {
+            unlinkSync(envFile);
+            unlinkSync(path.join(directory, 'webApi', '.env.backend'));
         },
     };
 }
@@ -145,4 +184,103 @@ test('volume removal requires a terminal and the exact project-volume phrase', (
     assert.equal(confirmed.status, 0, confirmed.stderr);
     assert.match(confirmed.stderr, /Docker context: fixture. Compose project: infrastructure/);
     assert.deepEqual(confirmed.calls.at(-1), [...compose, 'down', '--volumes']);
+});
+
+test('doctor inventories the Local project with a read-only Docker command allowlist', (t) => {
+    const local = fixture(t);
+    assert.equal(scripts['docker:doctor'], 'node infrastructure/local-compose.cjs doctor');
+    const result = local.run('doctor', {
+        doctor: {
+            volumes: 'infrastructure_db_data',
+            containers: 'database|running|Up (healthy)\npgadmin|exited|Exited (0)',
+            ports: 'infrastructure|127.0.0.1:15432->5432/tcp',
+        },
+        env: { MIGRATION_DATABASE_URL: 'synthetic_migration_canary' },
+    });
+    assert.equal(result.status, 0, result.stdout);
+    assert.match(result.stdout, /infrastructure_db_data has the expected Compose labels/);
+    assert.match(result.stdout, /infrastructure_pgadmin_data is absent/);
+    assert.match(result.stdout, /database is running \(healthy\)/);
+    assert.match(result.stdout, /pgadmin is exited/);
+    assert.match(result.stdout, /doshka_web_api has no container/);
+    assert.match(result.stdout, /database authentication and schema readiness require separate checks/);
+    assert.doesNotMatch(result.stdout + result.stderr, /synthetic_(password|backend_canary|migration_canary)/);
+    assert.deepEqual(result.calls.map((args) => args.slice(0, args[0] === '--context' ? 4 : 2)), [
+        ['context', 'show'],
+        ['context', 'inspect'],
+        ['--context', 'fixture', 'compose', 'version'],
+        ['--context', 'fixture', 'info', '--format'],
+        ['--context', 'fixture', 'volume', 'ls'],
+        ['--context', 'fixture', 'volume', 'inspect'],
+        ['--context', 'fixture', 'ps', '-a'],
+        ['--context', 'fixture', 'ps', '--format'],
+    ]);
+});
+
+test('doctor reports missing settings while still inspecting a supported Local daemon', (t) => {
+    const local = fixture(t);
+    local.removeSettings();
+    const result = local.run('doctor', { doctor: {} });
+    assert.equal(result.status, 1);
+    assert.match(result.stdout, /infrastructure\/\.env is missing/);
+    assert.match(result.stdout, /webApi\/\.env\.backend is absent/);
+    assert.match(result.stdout, /infrastructure_db_data is absent/);
+});
+
+test('doctor reports placeholders and duplicate or invalid configured ports', (t) => {
+    const local = fixture(t);
+    for (const [previous, replacement, diagnostic] of [
+        ['DATABASE_PASSWORD=synthetic_password', 'DATABASE_PASSWORD=<placeholder>', /Set DATABASE_PASSWORD/],
+        ['DATABASE_PORT=15432', 'DATABASE_PORT=5173', /host ports must be distinct/],
+        ['DATABASE_PORT=15432', 'DATABASE_PORT=65536', /host ports must be distinct/],
+    ]) {
+        local.changeSetting(previous, replacement);
+        const result = local.run('doctor', { doctor: {} });
+        assert.equal(result.status, 1);
+        assert.match(result.stdout, diagnostic);
+    }
+});
+
+test('doctor rejects overrides and remote contexts before daemon inventory', (t) => {
+    const local = fixture(t);
+    const override = local.run('doctor', { doctor: {}, env: { COMPOSE_PROJECT_NAME: 'other' } });
+    assert.equal(override.status, 1);
+    assert.deepEqual(override.calls, []);
+    const remote = local.run('doctor', { doctor: {}, endpoint: 'ssh://fixture.invalid' });
+    assert.equal(remote.status, 1);
+    assert.match(remote.stdout, /require a Docker context with a local Unix socket/);
+    assert.deepEqual(remote.calls.map((args) => args[0]), ['context', 'context']);
+});
+
+test('doctor reports unavailable tooling and does not relay raw daemon errors', (t) => {
+    const local = fixture(t);
+    const missing = local.run('doctor', { doctor: {}, env: { PATH: '/nonexistent' } });
+    assert.equal(missing.status, 1);
+    assert.match(missing.stdout, /Docker CLI is unavailable/);
+    const noCompose = local.run('doctor', { doctor: { composeFailure: true } });
+    assert.equal(noCompose.status, 1);
+    assert.match(noCompose.stdout, /Docker Compose is unavailable/);
+    const unreachable = local.run('doctor', { doctor: { daemonFailure: true } });
+    assert.equal(unreachable.status, 1);
+    assert.match(unreachable.stdout, /selected Docker daemon is unreachable/);
+    assert.doesNotMatch(unreachable.stdout + unreachable.stderr, /synthetic_daemon_error_secret/);
+    const wrongOs = local.run('doctor', { doctor: { os: 'windows' } });
+    assert.equal(wrongOs.status, 1);
+    assert.match(wrongOs.stdout, /daemon must use Linux containers/);
+    for (const result of [noCompose, unreachable, wrongOs]) {
+        assert.ok(result.calls.every((args) => !args.includes('volume') && !args.includes('ps')));
+    }
+});
+
+test('doctor flags mismatched volume labels and other project port publications', (t) => {
+    const local = fixture(t);
+    const result = local.run('doctor', { doctor: {
+        volumes: 'infrastructure_db_data',
+        labels: 'another-project|db_data',
+        ports: 'another-project|0.0.0.0:15430-15435->5430-5435/tcp, 0.0.0.0:5173->5173/udp, 80/tcp',
+    } });
+    assert.equal(result.status, 1);
+    assert.match(result.stdout, /infrastructure_db_data has unexpected Compose labels/);
+    assert.match(result.stdout, /DATABASE_PORT is published by a container outside the Local project/);
+    assert.doesNotMatch(result.stdout, /FRONTEND_PORT is published/);
 });

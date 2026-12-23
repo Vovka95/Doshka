@@ -26,6 +26,8 @@ The diagrams and operating procedures describe the target. [Repository evidence]
 
 ## Local development
 
+The [managed Local setup contract](../development/environment-configuration.md#managed-local-setup-contract) defines the Local-only credential store and approval boundaries for future setup increments. `docker:doctor` reports prerequisite and Docker metadata checks. Effective database identity, privileges, and schema readiness require separate verification.
+
 **INFRA-001 — Compose.** Use the same root workspace lockfile, Compose services and validation sequence for developers and authorized agents. Keep source mounts separate from database storage. Restrict published development ports to local access. Enable administration tooling only when needed.
 
 ```mermaid
