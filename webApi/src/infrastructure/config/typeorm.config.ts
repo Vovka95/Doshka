@@ -4,5 +4,10 @@ import type { RuntimeConfig } from './runtime.config';
 export function typeormConfig(
     database: RuntimeConfig['database'],
 ): TypeOrmModuleOptions {
-    return { ...database, autoLoadEntities: true };
+    return {
+        ...database,
+        installExtensions: false,
+        migrationsRun: false,
+        autoLoadEntities: true,
+    };
 }

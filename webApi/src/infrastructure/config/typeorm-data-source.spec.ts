@@ -57,6 +57,8 @@ test('CLI keeps compiled discovery with the validated Migration role only', () =
         password: 'synthetic',
         ssl: false,
         synchronize: false,
+        installExtensions: false,
+        migrationsRun: false,
         entities: ['dist/**/*.entity.js'],
         migrations: ['dist/migrations/*.js'],
     });

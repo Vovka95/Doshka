@@ -154,6 +154,8 @@ test('validated snapshot supplies only structured database options and authorize
             );
             expect(options).toEqual({
                 ...config.database,
+                installExtensions: false,
+                migrationsRun: false,
                 autoLoadEntities: true,
             });
             expect(options).toMatchObject({

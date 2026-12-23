@@ -6,6 +6,8 @@ const { database } = migrationConfig(process.env);
 
 export default new DataSource({
     ...database,
+    installExtensions: false,
+    migrationsRun: false,
     entities: ['dist/**/*.entity.js'],
     migrations: ['dist/migrations/*.js'],
 });
