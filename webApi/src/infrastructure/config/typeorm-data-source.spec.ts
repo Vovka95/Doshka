@@ -36,6 +36,16 @@ test('CLI rejects Runtime credentials, incomplete inputs and unsafe transport be
     expect(mockDataSource).not.toHaveBeenCalled();
 });
 
+test.each(['1', 'false', '0', '', 'private-canary'])(
+    'CLI rejects native driver override %j before DataSource construction',
+    (value) => {
+        expect(() => load({ ...input, NODE_PG_FORCE_NATIVE: value })).toThrow(
+            /^MIGRATION_DATABASE_URL — database environment overrides forbidden$/,
+        );
+        expect(mockDataSource).not.toHaveBeenCalled();
+    },
+);
+
 test('CLI keeps compiled discovery with the validated Migration role only', () => {
     load(input);
     expect(mockDataSource).toHaveBeenCalledWith({

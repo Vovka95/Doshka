@@ -55,6 +55,7 @@ The [Migration example](../../webApi/.env.migration.example) is a reference only
 Both processes require a complete `postgres` or `postgresql` URL with explicit user, password, host, port and database. Encode special characters. Local requires `database:5432` and `doshka_local`. No published host port or administration role is approved for application connections. These identifiers are conventions. DSH-39 must verify actual identities, privileges and transport.
 
 - `DATABASE_SSL` is required. Use exactly `false` for Local, the trusted boolean for Test and `true` for Production. TLS requires a named host and certificate verification. Remove [driver environment overrides](../../webApi/src/infrastructure/config/database.config.ts), including inherited PostgreSQL connection settings. Never disable TLS verification.
+- Unset `NODE_PG_FORCE_NATIVE` for both Runtime and Migration. The driver treats nonempty strings such as `false` and `0` as enabled. Validation also rejects an empty value. DSH-39 must verify the effective driver and TLS behavior.
 - Omit `DATABASE_SYNCHRONIZE` or set it to exactly `false`. Both consumers disable synchronization unconditionally.
 - Omit URL parameters. Only a verified TLS policy explicitly permitting the single parameter `sslmode=require` can accept it. Driver options use structured fields. Mandatory `channel_binding=require` is unsupported and blocks the existing Neon configuration. Do not strip the requirement to bypass validation.
 

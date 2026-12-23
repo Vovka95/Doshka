@@ -25,6 +25,7 @@ export interface DatabasePolicy {
 }
 
 const driverOverrides = [
+    'NODE_PG_FORCE_NATIVE',
     'PGHOST',
     'PGHOSTADDR',
     'PGPORT',

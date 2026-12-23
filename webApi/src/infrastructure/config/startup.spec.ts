@@ -106,6 +106,22 @@ test('invalid inputs never reach the application import and initialization callb
     expect(Resend).not.toHaveBeenCalled();
 });
 
+test.each(['1', 'false', '0', '', 'private-canary'])(
+    'rejects native driver override %j before Runtime initialization',
+    async (value) => {
+        const initialize = jest.fn();
+        const startup = startRuntime(
+            { ...input, NODE_PG_FORCE_NATIVE: value },
+            initialize,
+            policy,
+        );
+        await expect(startup.catch(configurationDiagnostic)).resolves.toBe(
+            'DATABASE_URL — database environment overrides forbidden',
+        );
+        expect(initialize).not.toHaveBeenCalled();
+    },
+);
+
 test('sanitized file failure precedes initialization', async () => {
     const initialize = jest.fn();
     const failure = startRuntime(local, initialize, undefined, () => {
