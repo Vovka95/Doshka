@@ -1,24 +1,24 @@
-name: dsh39-${DSH39_RUN_ID:?required}
+name: doshka-db-fixture-${DB_FIXTURE_RUN_ID:?required}
 
 services:
     postgres:
         image: postgres:16
-        entrypoint: ['/bin/sh', '/dsh39/provision.sh', 'start']
+        entrypoint: ['/bin/sh', '/db-fixture/provision.sh', 'start']
         environment:
             APP_ENV: test
-            DSH39_RUN_ID: ${DSH39_RUN_ID:?required}
-            POSTGRES_DB: dsh39_${DSH39_RUN_ID:?required}
-            POSTGRES_USER: dsh39_admin
-            POSTGRES_PASSWORD: ${DSH39_ADMIN_PASSWORD:?required}
-            DSH39_RUNTIME_PASSWORD: ${DSH39_RUNTIME_PASSWORD:?required}
-            DSH39_MIGRATION_PASSWORD: ${DSH39_MIGRATION_PASSWORD:?required}
+            DB_FIXTURE_RUN_ID: ${DB_FIXTURE_RUN_ID:?required}
+            POSTGRES_DB: doshka_fixture_${DB_FIXTURE_RUN_ID:?required}
+            POSTGRES_USER: fixture_admin
+            POSTGRES_PASSWORD: ${DB_FIXTURE_ADMIN_PASSWORD:?required}
+            DB_FIXTURE_RUNTIME_PASSWORD: ${DB_FIXTURE_RUNTIME_PASSWORD:?required}
+            DB_FIXTURE_MIGRATION_PASSWORD: ${DB_FIXTURE_MIGRATION_PASSWORD:?required}
             POSTGRES_HOST_AUTH_METHOD: scram-sha-256
-            PGDATA: /var/lib/postgresql/data/dsh39
+            PGDATA: /var/lib/postgresql/data/fixture
         ports:
             - '127.0.0.1::5432'
         tmpfs:
             - /var/lib/postgresql/data
         volumes:
-            - ./provision.sh:/dsh39/provision.sh:ro
-            - ./init.sh:/docker-entrypoint-initdb.d/10-dsh39.sh:ro
-            - ./sql:/dsh39/sql:ro
+            - ./provision.sh:/db-fixture/provision.sh:ro
+            - ./init.sh:/docker-entrypoint-initdb.d/10-db-fixture.sh:ro
+            - ./sql:/db-fixture/sql:ro

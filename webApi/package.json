@@ -19,6 +19,7 @@
     "test:debug": "node --inspect-brk -r tsconfig-paths/register -r ts-node/register node_modules/.bin/jest --runInBand",
     "test:e2e": "jest --config ./test/jest-e2e.json",
     "test:database-fixture": "node --test test/database/provision.test.cjs",
+    "test:database-live": "jest --config ./test/database/jest-live.config.cjs --runInBand --runTestsByPath",
     "migration:run": "typeorm migration:run -d dist/infrastructure/config/typeorm-data-source.js",
     "migration:revert": "typeorm migration:revert -d dist/infrastructure/config/typeorm-data-source.js",
     "migration:show": "typeorm migration:show -d dist/infrastructure/config/typeorm-data-source.js",

@@ -15,45 +15,45 @@ is_hex() {
 
 mode=${1:-}
 case "$mode" in
-    start|bootstrap|grants) ;;
-    *) fail 'Unknown DSH-39 provisioning phase.' ;;
+    start|bootstrap|grants|transition) ;;
+    *) fail 'Unknown PostgreSQL fixture provisioning phase.' ;;
 esac
 
-run_id=${DSH39_RUN_ID:-}
+run_id=${DB_FIXTURE_RUN_ID:-}
 if [ "${APP_ENV:-}" != test ] ||
     ! is_hex "$run_id" 24 ||
-    [ "${POSTGRES_DB:-}" != "dsh39_$run_id" ] ||
-    [ "${POSTGRES_USER:-}" != dsh39_admin ] ||
-    [ "${PGDATA:-}" != /var/lib/postgresql/data/dsh39 ]; then
-    fail 'Invalid DSH-39 fixture target.'
+    [ "${POSTGRES_DB:-}" != "doshka_fixture_$run_id" ] ||
+    [ "${POSTGRES_USER:-}" != fixture_admin ] ||
+    [ "${PGDATA:-}" != /var/lib/postgresql/data/fixture ]; then
+    fail 'Invalid disposable PostgreSQL fixture target.'
 fi
 
-if [ "$mode" != grants ]; then
+if [ "$mode" = start ] || [ "$mode" = bootstrap ]; then
     admin=${POSTGRES_PASSWORD:-}
-    runtime=${DSH39_RUNTIME_PASSWORD:-}
-    migration=${DSH39_MIGRATION_PASSWORD:-}
+    runtime=${DB_FIXTURE_RUNTIME_PASSWORD:-}
+    migration=${DB_FIXTURE_MIGRATION_PASSWORD:-}
     if ! is_hex "$admin" 64 || ! is_hex "$runtime" 64 ||
         ! is_hex "$migration" 64 || [ "$admin" = "$runtime" ] ||
         [ "$admin" = "$migration" ] || [ "$runtime" = "$migration" ]; then
-        fail 'DSH-39 requires three distinct synthetic fixture credentials.'
+        fail 'The PostgreSQL fixture requires three distinct synthetic fixture credentials.'
     fi
 fi
 
 if [ "$(stat -f -c %T /var/lib/postgresql/data)" != tmpfs ]; then
-    fail 'DSH-39 requires disposable tmpfs storage.'
+    fail 'The PostgreSQL fixture requires disposable tmpfs storage.'
 fi
 
 if [ "$mode" = start ]; then
-    [ ! -e "$PGDATA/PG_VERSION" ] || fail 'DSH-39 requires a fresh cluster.'
+    [ ! -e "$PGDATA/PG_VERSION" ] || fail 'The PostgreSQL fixture requires a fresh cluster.'
     exec docker-entrypoint.sh postgres -c "cluster_name=$POSTGRES_DB"
 fi
 
 unset PGHOSTADDR PGSERVICE PGSERVICEFILE PGOPTIONS
 if ! psql -X --no-password --quiet --set=ON_ERROR_STOP=1 \
     --host=/var/run/postgresql --port=5432 \
-    --username=dsh39_admin --dbname="$POSTGRES_DB" \
+    --username=fixture_admin --dbname="$POSTGRES_DB" \
     --set=fixture_database="$POSTGRES_DB" \
-    --file=/dsh39/sql/target.sql --file="/dsh39/sql/$mode.sql" \
+    --file=/db-fixture/sql/target.sql --file="/db-fixture/sql/$mode.sql" \
     >/dev/null 2>&1; then
-    fail "DSH-39 $mode failed. Check the isolated fixture and phase prerequisites."
+    fail "PostgreSQL fixture $mode failed. Check the isolated fixture and phase prerequisites."
 fi

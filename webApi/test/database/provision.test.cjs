@@ -12,20 +12,20 @@ const { join } = require('node:path');
 const { test } = require('node:test');
 
 const runId = 'a'.repeat(24);
-const database = `dsh39_${runId}`;
+const database = `doshka_fixture_${runId}`;
 const fixture = {
     APP_ENV: 'test',
-    DSH39_RUN_ID: runId,
+    DB_FIXTURE_RUN_ID: runId,
     POSTGRES_DB: database,
-    POSTGRES_USER: 'dsh39_admin',
-    PGDATA: '/var/lib/postgresql/data/dsh39',
+    POSTGRES_USER: 'fixture_admin',
+    PGDATA: '/var/lib/postgresql/data/fixture',
     POSTGRES_PASSWORD: 'a'.repeat(64),
-    DSH39_RUNTIME_PASSWORD: 'b'.repeat(64),
-    DSH39_MIGRATION_PASSWORD: 'c'.repeat(64),
+    DB_FIXTURE_RUNTIME_PASSWORD: 'b'.repeat(64),
+    DB_FIXTURE_MIGRATION_PASSWORD: 'c'.repeat(64),
 };
 
 function provision(t, mode, overrides = {}) {
-    const bin = mkdtempSync(join(tmpdir(), 'dsh39-provision-'));
+    const bin = mkdtempSync(join(tmpdir(), 'db-fixture-provision-'));
     t.after(() => rmSync(bin, { recursive: true }));
     const calls = join(bin, 'calls');
     const fakeCommand = [
@@ -60,12 +60,12 @@ function provision(t, mode, overrides = {}) {
 }
 
 test('invalid target bindings cannot start PostgreSQL or reach psql', (t) => {
-    for (const mode of ['start', 'bootstrap', 'grants']) {
+    for (const mode of ['start', 'bootstrap', 'grants', 'transition']) {
         for (const overrides of [
             { APP_ENV: '' },
             { APP_ENV: 'production' },
-            { DSH39_RUN_ID: '' },
-            { DSH39_RUN_ID: 'local' },
+            { DB_FIXTURE_RUN_ID: '' },
+            { DB_FIXTURE_RUN_ID: 'local' },
             { POSTGRES_DB: 'doshka_local' },
             { POSTGRES_USER: 'postgres' },
             { PGDATA: '/var/lib/postgresql/data' },
@@ -81,9 +81,9 @@ test('invalid target bindings cannot start PostgreSQL or reach psql', (t) => {
 test('startup rejects missing or shared fixture credentials', (t) => {
     for (const overrides of [
         { POSTGRES_PASSWORD: '' },
-        { DSH39_RUNTIME_PASSWORD: '' },
-        { DSH39_MIGRATION_PASSWORD: 'not-a-fixture-password' },
-        { DSH39_MIGRATION_PASSWORD: fixture.DSH39_RUNTIME_PASSWORD },
+        { DB_FIXTURE_RUNTIME_PASSWORD: '' },
+        { DB_FIXTURE_MIGRATION_PASSWORD: 'not-a-fixture-password' },
+        { DB_FIXTURE_MIGRATION_PASSWORD: fixture.DB_FIXTURE_RUNTIME_PASSWORD },
     ]) {
         const result = provision(t, 'start', overrides);
         assert.equal(result.status, 1);
@@ -92,7 +92,7 @@ test('startup rejects missing or shared fixture credentials', (t) => {
 });
 
 test('provisioning phases use the local socket and run the target guard first', (t) => {
-    for (const mode of ['bootstrap', 'grants']) {
+    for (const mode of ['bootstrap', 'grants', 'transition']) {
         const result = provision(t, mode);
         assert.equal(result.status, 0);
         assert.deepEqual(result.args, [
@@ -103,11 +103,11 @@ test('provisioning phases use the local socket and run the target guard first', 
             '--set=ON_ERROR_STOP=1',
             '--host=/var/run/postgresql',
             '--port=5432',
-            '--username=dsh39_admin',
+            '--username=fixture_admin',
             `--dbname=${database}`,
             `--set=fixture_database=${database}`,
-            '--file=/dsh39/sql/target.sql',
-            `--file=/dsh39/sql/${mode}.sql`,
+            '--file=/db-fixture/sql/target.sql',
+            `--file=/db-fixture/sql/${mode}.sql`,
         ]);
     }
 });
@@ -117,6 +117,6 @@ test('a psql failure stops provisioning and emits a sanitized diagnostic', (t) =
     assert.equal(result.status, 1);
     assert.equal(
         result.stderr,
-        'DSH-39 grants failed. Check the isolated fixture and phase prerequisites.\n',
+        'PostgreSQL fixture grants failed. Check the isolated fixture and phase prerequisites.\n',
     );
 });
