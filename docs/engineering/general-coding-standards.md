@@ -32,6 +32,8 @@ Assertions perform no runtime validation. Check the value first and explain any 
 
 Use meaningful English names and approved domain terminology.
 
+Name implementation and test artifacts by domain and responsibility. Keep task tracker identifiers out of namespaces, variables, configuration keys, script names, fixtures, database identities and diagnostics.
+
 Distinguish a User from a Membership and an Issue ID from its display identifier. Ambiguous names such as `key` can lead to lookups in the wrong scope.
 
 ## GCS-006 — Function Responsibilities
@@ -51,6 +53,8 @@ Compare the reasons two callers change before sharing code. Extract a common for
 Document rationale, non-obvious invariants, constraints, and important contracts. Avoid comments that merely restate the code.
 
 Link subtle constraints to their source. For example, cite [BR-WS-004](../product/business-rules.md) when explaining why removal preserves authorship. Keep explanations current with behavior.
+
+In technical documentation, state prerequisites, dependencies, limitations and expected behavior directly. Identify pending verification and tie completed verification claims to evidence. Preserve stable repository decision and requirement IDs and retain original historical or audit references where needed for traceability. Use task tracker identifiers for work tracking under the [task lifecycle](../development/task-lifecycle.md).
 
 ## GCS-009 — Error Handling
 
@@ -72,9 +76,9 @@ Include the contracts and checks needed for the behavior to work together. Keep 
 
 ## GCS-012 — Technical Debt
 
-Document justified exceptions and create or identify related backlog tasks.
+Document justified exceptions and use the [owner-managed technical debt workflow](../development/task-lifecycle.md#tlo-009--technical-debt-tracking) for backlog traceability.
 
-Record affected scope, risk, rationale, compensating measures and a removal condition alongside a backlog reference. This makes temporary compromises discoverable. A debt entry cannot waive authorization or required gates.
+Record the affected scope, risk, rationale, compensating measures and a removal condition in the technical guidance. A debt entry cannot waive authorization or required gates.
 
 ## Illustrative TypeScript boundary
 
