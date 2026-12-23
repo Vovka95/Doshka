@@ -1,0 +1,25 @@
+services:
+    migration:
+        profiles: [migration]
+        build:
+            context: ../
+            dockerfile: ./infrastructure/docker/webApi.Dockerfile
+            target: development
+        working_dir: /app/webApi
+        environment:
+            APP_ENV: local
+            NODE_ENV: development
+            DATABASE_SSL: "false"
+        secrets:
+            - migration_database_url
+        command:
+            - /bin/sh
+            - -ec
+            - |
+                MIGRATION_DATABASE_URL="$$(cat /run/secrets/migration_database_url)"
+                export MIGRATION_DATABASE_URL
+                exec node dist/infrastructure/config/migration-cli.js
+
+secrets:
+    migration_database_url:
+        environment: MIGRATION_DATABASE_URL
