@@ -1,23 +1,16 @@
 import { Module } from '@nestjs/common';
-import { ConfigModule, ConfigService } from '@nestjs/config';
+import { TypeOrmModule } from '@nestjs/typeorm';
 
-import typeormConfig from '../config/typeorm.config';
-import { TypeOrmModule, TypeOrmModuleOptions } from '@nestjs/typeorm';
+import { DATABASE_CONFIG } from '../config/application-config.module';
+import { typeormConfig } from '../config/typeorm.config';
 
 @Module({
     imports: [
-        ConfigModule.forRoot({
-            isGlobal: true,
-            envFilePath: '.env.backend',
-            load: [typeormConfig],
-        }),
         TypeOrmModule.forRootAsync({
-            inject: [ConfigService],
-            // eslint-disable-next-line @typescript-eslint/require-await
-            useFactory: async (configService: ConfigService) =>
-                configService.getOrThrow<TypeOrmModuleOptions>('typeormConfig'),
+            inject: [DATABASE_CONFIG],
+            useFactory: typeormConfig,
         }),
     ],
-    exports: [TypeOrmModule, ConfigModule],
+    exports: [TypeOrmModule],
 })
 export class DatabaseModule {}

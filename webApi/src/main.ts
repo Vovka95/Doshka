@@ -1,24 +1,18 @@
 import { NestFactory } from '@nestjs/core';
-import { ConfigService } from '@nestjs/config';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { ValidationPipe } from '@nestjs/common';
 import cookieParser from 'cookie-parser';
 
-import { AppModule } from './app.module';
+import { configurationDiagnostic } from './infrastructure/config/config-error';
+import { startRuntime } from './infrastructure/config/startup';
 
-async function bootstrap() {
-    const app = await NestFactory.create(AppModule);
-
-    const configService = app.get(ConfigService);
+void startRuntime(process.env, async (config) => {
+    // Defer the provider graph and SDK imports until all startup checks pass.
+    const { AppModule } = await import('./app.module.js');
+    const app = await NestFactory.create(AppModule.register(config));
 
     app.use(cookieParser());
-
-    const origins = [
-        configService.get<string>('FRONTEND_ORIGIN'),
-        configService.get<string>('FRONTEND_ORIGIN_WWW'),
-    ].filter((origin): origin is string => Boolean(origin));
-
-    app.enableCors({ origin: origins, credentials: true });
+    app.enableCors({ origin: [config.frontend], credentials: true });
 
     app.setGlobalPrefix('api');
 
@@ -42,9 +36,8 @@ async function bootstrap() {
     const document = SwaggerModule.createDocument(app, swaggerConfig);
     SwaggerModule.setup('api/docs', app, document);
 
-    const port = configService.get<number>('PORT') || 4000;
-
-    await app.listen(port);
-}
-
-void bootstrap();
+    await app.listen(config.port);
+}).catch((error: unknown) => {
+    console.error(configurationDiagnostic(error));
+    process.exitCode = 1;
+});
