@@ -10,7 +10,7 @@ The database container receives all three synthetic credentials for initializati
 2. After an authorized Migration run creates the application tables, invoke `/bin/sh /db-fixture/provision.sh grants` inside the verified database container. It requires the bootstrap marker and Migration-owned application tables before granting Runtime access. The migration history receives no Runtime grant.
 3. Before authorized teardown, match the running PostgreSQL service and its project to the run ID. Scope cleanup to that project.
 
-Run `npm run test:database-fixture -w webApi` to check preflight behavior with stub commands. This check does not start PostgreSQL or validate server-side SQL.
+Run `npm run test:database-fixture -w webApi` to check preflight behavior with stub commands and verify fixture spec selection. The `test:database-live` command requires exactly one listed spec path per invocation. These offline checks use stubs and apply no server-side SQL.
 
 ## Verify roles and application operations
 
