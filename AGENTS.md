@@ -40,7 +40,7 @@ Inspect [root](package.json), [Backend](webApi/package.json) and [Frontend](webC
 | `npm run docker:dev` | Starts services and executes migrations |
 | `npm run docker:stop:volumes`, `npm run docker:reset` | Destructive volume removal. Reset also rebuilds and invokes migration-running startup |
 
-No Frontend test script, root api:test alias or unified verification script is currently defined. Check actual CI jobs before reporting coverage.
+`npm run test:config -w webClient` compiles and runs focused Frontend configuration tests with the Node test runner. No root `api:test` alias or unified verification script is currently defined. Check actual CI jobs before reporting coverage.
 
 ## Completion
 

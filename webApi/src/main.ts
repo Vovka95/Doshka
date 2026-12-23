@@ -1,50 +1,50 @@
 import { NestFactory } from '@nestjs/core';
-import { ConfigService } from '@nestjs/config';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { ValidationPipe } from '@nestjs/common';
 import cookieParser from 'cookie-parser';
 
-import { AppModule } from './app.module';
+import { configurationDiagnostic } from './infrastructure/config/config-error';
+import {
+    startApplication,
+    startRuntime,
+} from './infrastructure/config/startup';
 
-async function bootstrap() {
-    const app = await NestFactory.create(AppModule);
+void startRuntime(process.env, async (config) => {
+    // Defer the provider graph and SDK imports until all startup checks pass.
+    const { AppModule } = await import('./app.module.js');
+    const app = await NestFactory.create(AppModule.register(config), {
+        // Let setup errors reach the cleanup boundary instead of exiting inside Nest.
+        abortOnError: false,
+    });
 
-    const configService = app.get(ConfigService);
+    await startApplication(app, config.port, () => {
+        app.use(cookieParser());
+        app.enableCors({ origin: [config.frontend], credentials: true });
 
-    app.use(cookieParser());
+        app.setGlobalPrefix('api');
 
-    const origins = [
-        configService.get<string>('FRONTEND_ORIGIN'),
-        configService.get<string>('FRONTEND_ORIGIN_WWW'),
-    ].filter((origin): origin is string => Boolean(origin));
+        app.useGlobalPipes(
+            new ValidationPipe({
+                whitelist: true,
+                forbidNonWhitelisted: true,
+                transform: true,
+            }),
+        );
 
-    app.enableCors({ origin: origins, credentials: true });
+        const swaggerConfig = new DocumentBuilder()
+            .setTitle('Doshka API')
+            .setDescription(
+                'API documentation for the Doshka project management tool',
+            )
+            .setVersion('1.0.0')
+            .addBearerAuth()
+            .build();
 
-    app.setGlobalPrefix('api');
-
-    app.useGlobalPipes(
-        new ValidationPipe({
-            whitelist: true,
-            forbidNonWhitelisted: true,
-            transform: true,
-        }),
-    );
-
-    const swaggerConfig = new DocumentBuilder()
-        .setTitle('Doshka API')
-        .setDescription(
-            'API documentation for the Doshka project management tool',
-        )
-        .setVersion('1.0.0')
-        .addBearerAuth()
-        .build();
-
-    const document = SwaggerModule.createDocument(app, swaggerConfig);
-    SwaggerModule.setup('api/docs', app, document);
-
-    const port = configService.get<number>('PORT') || 4000;
-
-    await app.listen(port);
-}
-
-void bootstrap();
+        const document = SwaggerModule.createDocument(app, swaggerConfig);
+        SwaggerModule.setup('api/docs', app, document);
+    });
+}).catch((error: unknown) => {
+    console.error(configurationDiagnostic(error));
+    // Cleanup has settled. A failed shutdown may still hold open handles.
+    process.exit(1);
+});

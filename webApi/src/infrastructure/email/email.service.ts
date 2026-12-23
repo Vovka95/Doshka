@@ -1,5 +1,8 @@
-import { Injectable, Logger } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
+import { Inject, Injectable, Logger } from '@nestjs/common';
+import {
+    MAIL_CONFIG,
+    type MailConfig,
+} from '../config/application-config.module';
 import { Resend } from 'resend';
 import { join } from 'path';
 
@@ -11,20 +14,18 @@ export class EmailService {
     private readonly templateDir: string;
     private readonly logger = new Logger(EmailService.name);
 
-    constructor(private readonly configService: ConfigService) {
-        this.resend = new Resend(
-            this.configService.getOrThrow<string>('RESEND_API_KEY'),
-        );
+    constructor(@Inject(MAIL_CONFIG) private readonly config: MailConfig) {
+        this.resend = new Resend(this.config.key);
 
         this.templateDir = join(__dirname, 'templates');
     }
 
     private get frontendOrigin() {
-        return this.configService.getOrThrow<string>('FRONTEND_ORIGIN');
+        return this.config.frontend;
     }
 
     private get from() {
-        return `Doshka Team <${this.configService.getOrThrow<string>('EMAIL_FROM')}>`;
+        return `Doshka Team <${this.config.sender}>`;
     }
 
     async getEmailById(id: string) {

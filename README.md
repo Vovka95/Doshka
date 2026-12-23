@@ -19,7 +19,7 @@ Doshka is a work-management application for individuals, freelancers and small t
 
 ## Local development
 
-These instructions reflect checked-in configuration. Local startup and service readiness still require verification on your machine.
+**Local API startup is currently blocked.** The API requires mail capture and stops before connecting to PostgreSQL when the capture adapter is unavailable. The frontend and focused configuration tests can run independently.
 
 ### Prerequisites
 
@@ -32,25 +32,26 @@ cd Doshka
 
 ### Prepare local configuration
 
-Keep local values private and untracked. Obtain approved development configuration from the owner. Never use Production credentials. Inspect the effective target without printing secrets.
+Read the [environment contract](docs/development/environment-configuration.md) for exact bindings, precedence and troubleshooting. Replace placeholders with approved Local settings only. Keep credentials private and untracked.
 
-| Location | What to configure |
+| Consumer | Local configuration |
 | --- | --- |
-| `infrastructure/.env` | Compose ports (`PORT`, `FRONTEND_PORT`, `DATABASE_PORT`, `PGADMIN_PORT`), Local database connection and credentials, SSL settings and local pgAdmin account. Keep `DATABASE_SYNCHRONIZE=false`. |
-| `webApi/.env.backend` | Local database URL and settings, API port, allowed Frontend origins, local JWT signing and expiry settings and safe mail configuration. Use fake or approved non-production services. Avoid real deliveries. |
-| `webClient/.env.frontend` | Compose client configuration. Compose sets `VITE_API_URL` from the published API port. For host development supply the API origin in the Vite process environment. The [HTTP configuration](webClient/src/shared/api/http/httpConfig.ts) appends `/api`. Never put secrets in client variables. |
+| Compose | [Infrastructure example](infrastructure/.env.example) for `infrastructure/.env`. Supplies ports, PostgreSQL initialization and pgAdmin settings. |
+| API | [Runtime example](webApi/.env.backend.example) for `webApi/.env.backend`. Only the Compose database at `database:5432` is approved. |
+| Browser | [Frontend example](webClient/.env.frontend.example) for optional `webClient/.env.frontend`. Use public values only. |
+| Migration | [Separate process reference](webApi/.env.migration.example). Keep real Migration credentials outside the repository and mounted workspaces. |
 
-For container connections the database service is `database` on port 5432. From the host use the published Local port. Check Compose overrides and the resolved database, host and role for both the API and migration process. Match the browser origin to the API allowlist and the published client port to Vite's actual listening port.
+### Run the frontend independently
 
-### Choose a startup path
+With dependencies installed, run the following from the repository root in a POSIX shell. The launcher must select Local explicitly, even when a frontend file exists.
 
-**Containers.** From the root, `npm run docker:build` builds images and runs workspace installs and the API build. Before starting, verify a confirmed Local target, disabled synchronization, reviewed pending migrations, appropriate Migration authority, explicit migration authorization and a recovery plan for existing data. Stop if any target or permission is uncertain.
+~~~sh
+VITE_APP_ENV=local VITE_API_URL=http://localhost:4000 npm run web:dev
+~~~
 
-**Only after these checks**, `npm run docker:dev` starts Compose services in the background and immediately invokes `docker:migration:run` inside the API container. This can change persisted data. Check service readiness and migration results separately. If startup fails, inspect state before retrying. Follow [operational boundaries](docs/ai/operational-boundaries.md).
+Open `http://localhost:5173`. Vite requires that port and uses `--host`, so check network exposure. The HTTP client appends `/api`. Requests requiring the backend will fail while the API is unavailable.
 
-**Host development.** With an already prepared Local schema and safe service configuration, run `npm ci` from the root to install locked dependencies. It replaces installed dependencies and may execute lifecycle scripts. Run `npm run api:start:dev` and `npm run web:dev` in separate terminals. The API watches and compiles source. Vite uses `--host`, so check network exposure.
-
-Open the client at the address reported by Vite. For a locally published API use `http://localhost:<PORT>/api` and Swagger at `http://localhost:<PORT>/api/docs`. [Nest bootstrap](webApi/src/main.ts) falls back to 4000. Set `PORT` explicitly for Compose.
+**Do not use `npm run docker:dev` for setup during this transition.** It starts services and attempts migrations inside the Runtime container. Never supply Migration credentials there or reset persistent data to bypass a failure. Review [operational boundaries](docs/ai/operational-boundaries.md) before infrastructure work.
 
 ## Commands and side effects
 
@@ -62,14 +63,15 @@ Run from the repository root. Check [root](package.json), [Frontend](webClient/p
 | `npm run web:ci` / `npm run api:ci` | Install workspace dependencies including dev dependencies. Install scripts may run |
 | `npm run web:lint` | Lint without automatic fixes |
 | `npm run api:lint` | **Writes source** through ESLint auto-fix |
-| `npm run web:build` / `npm run api:build` | Compile and write build artifacts |
+| `npm run web:build` / `npm run api:build` | Compile and write build artifacts. The frontend requires validated public settings. |
+| `npm run test:config -w webClient` | Compile and run focused frontend configuration tests |
 | `npm run test -w webApi` / `npm run test:e2e -w webApi` | Run Jest / HTTP suite. Inspect startup and verify isolated disposable Test dependencies first |
 
 **Data loss warning.** `docker:stop:volumes` removes volumes. `docker:reset` removes volumes, rebuilds and invokes migration-running startup. Both require separate destructive-operation authorization and safeguards. Keep them out of setup and routine troubleshooting.
 
 ## Verification and contribution
 
-The [PR workflow](.github/workflows/pr-checks.yml) installs, lints and builds both workspaces for PRs into dev and main. Both test steps are commented out. There is no Frontend test script, root `api:test` alias or unified verification script. Compare actual results with the [testing strategy](docs/testing/README.md) and [required gates](docs/testing/test-infrastructure-and-ci.md).
+The [PR workflow](.github/workflows/pr-checks.yml) installs, lints and builds both workspaces for PRs into dev and main. Both jobs run focused configuration tests. See the [isolated verification commands](docs/development/environment-configuration.md#focused-verification). The HTTP suite still requires a disposable Test harness. Compare actual results with the [testing strategy](docs/testing/README.md) and [required gates](docs/testing/test-infrastructure-and-ci.md).
 
 Start with [CONTRIBUTING.md](CONTRIBUTING.md). The owner manually supplies task descriptions, approves plans and handles Git operations. Integrate through feature/fix → dev → main with separate release approval.
 

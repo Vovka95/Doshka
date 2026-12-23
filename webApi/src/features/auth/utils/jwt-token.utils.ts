@@ -1,52 +1,38 @@
-import { JwtService } from '@nestjs/jwt';
-import { ConfigService } from '@nestjs/config';
+import type { JwtService } from '@nestjs/jwt';
 import { randomUUID } from 'crypto';
 
-import {
+import type { AuthConfig } from '../../../infrastructure/config/application-config.module';
+import type {
     AccessTokenPayload,
     RefreshTokenPayload,
 } from '../interfaces/jwt-payload.interface';
-import { ExpiresIn } from '../types/expires-in.type';
 
-export const generateAccessToken = async (
+export const generateAccessToken = (
     jwtService: JwtService,
-    configService: ConfigService,
+    config: AuthConfig,
     payload: AccessTokenPayload,
-) => {
-    const secret = configService.get<string>('JWT_SECRET');
-    const expiresIn = configService.get<ExpiresIn>('JWT_EXPIRES_IN');
-
-    const token = await jwtService.signAsync(payload, {
-        secret,
-        expiresIn,
+) =>
+    jwtService.signAsync(payload, {
+        secret: config.accessSecret,
+        expiresIn: config.accessSeconds,
     });
 
-    return token;
-};
-
-export const generateRefreshToken = async (
+export const generateRefreshToken = (
     jwtService: JwtService,
-    configService: ConfigService,
+    config: AuthConfig,
     payload: RefreshTokenPayload,
-) => {
-    const secret = configService.get<string>('JWT_REFRESH_SECRET');
-    const expiresIn = configService.get<ExpiresIn>('JWT_REFRESH_EXPIRES_IN');
-
-    const token = await jwtService.signAsync(payload, {
-        secret,
-        expiresIn,
+) =>
+    jwtService.signAsync(payload, {
+        secret: config.refreshSecret,
+        expiresIn: config.refreshSeconds,
         jwtid: randomUUID(),
     });
 
-    return token;
-};
-
-export const verifyRefreshToken = async (
+export const verifyRefreshToken = (
     jwtService: JwtService,
-    configService: ConfigService,
+    config: AuthConfig,
     refreshToken: string,
-) => {
-    return jwtService.verifyAsync<RefreshTokenPayload>(refreshToken, {
-        secret: configService.getOrThrow('JWT_REFRESH_SECRET'),
+) =>
+    jwtService.verifyAsync<RefreshTokenPayload>(refreshToken, {
+        secret: config.refreshSecret,
     });
-};

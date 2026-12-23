@@ -1,14 +1,11 @@
 import 'reflect-metadata';
 import { DataSource } from 'typeorm';
+import { migrationConfig } from './migration.config';
+
+const { database } = migrationConfig(process.env);
 
 export default new DataSource({
-    type: 'postgres',
-    url: process.env.DATABASE_URL,
-    ssl:
-        process.env.DATABASE_SSL === 'true'
-            ? { rejectUnauthorized: false }
-            : undefined,
+    ...database,
     entities: ['dist/**/*.entity.js'],
     migrations: ['dist/migrations/*.js'],
-    synchronize: false,
 });

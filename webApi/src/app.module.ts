@@ -1,9 +1,11 @@
-import { Module } from '@nestjs/common';
+import { Module, type DynamicModule } from '@nestjs/common';
 import { ScheduleModule } from '@nestjs/schedule';
 
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
 
+import { ApplicationConfigModule } from './infrastructure/config/application-config.module';
+import type { StartupConfig } from './infrastructure/config/runtime.config';
 import { DatabaseModule } from './infrastructure/database/database.module';
 import { EmailModule } from './infrastructure/email/email.module';
 import { AuthModule } from './features/auth/auth.module';
@@ -22,4 +24,11 @@ import { CleanupModule } from './infrastructure/cleanup/cleanup.module';
     controllers: [AppController],
     providers: [AppService],
 })
-export class AppModule {}
+export class AppModule {
+    static register(config: StartupConfig): DynamicModule {
+        return {
+            module: AppModule,
+            imports: [ApplicationConfigModule.register(config)],
+        };
+    }
+}

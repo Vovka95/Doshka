@@ -1,4 +1,5 @@
 import {
+    Inject,
     Body,
     Controller,
     Get,
@@ -11,7 +12,10 @@ import {
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
-import { ConfigService } from '@nestjs/config';
+import {
+    AUTH_CONFIG,
+    type AuthConfig,
+} from '../../infrastructure/config/application-config.module';
 
 import { AuthService } from './auth.service';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
@@ -39,7 +43,7 @@ import {
 export class AuthController {
     constructor(
         private readonly authService: AuthService,
-        private readonly configService: ConfigService,
+        @Inject(AUTH_CONFIG) private readonly authConfig: AuthConfig,
     ) {}
 
     @Post('signup')
@@ -57,7 +61,7 @@ export class AuthController {
         const { accessToken, refreshToken, user } =
             await this.authService.login(dto, req);
 
-        setRefreshCookie(res, refreshToken, this.configService);
+        setRefreshCookie(res, refreshToken, this.authConfig);
 
         return { accessToken, user };
     }
@@ -70,7 +74,7 @@ export class AuthController {
     ): Promise<void> {
         const refreshToken = getRefreshCookie(req);
 
-        clearRefreshCookie(res, this.configService);
+        clearRefreshCookie(res, this.authConfig);
 
         await this.authService.logout(refreshToken);
     }
@@ -86,7 +90,7 @@ export class AuthController {
     ): Promise<void> {
         const refreshToken = getRefreshCookie(req);
 
-        clearRefreshCookie(res, this.configService);
+        clearRefreshCookie(res, this.authConfig);
 
         await this.authService.logoutSessionById(user.sub, refreshToken);
     }
@@ -99,7 +103,7 @@ export class AuthController {
         @Res({ passthrough: true }) res: Response,
         @CurrentUser() user: AccessTokenPayload,
     ): Promise<void> {
-        clearRefreshCookie(res, this.configService);
+        clearRefreshCookie(res, this.authConfig);
 
         await this.authService.logoutAllSessions(user.sub);
     }
@@ -115,7 +119,7 @@ export class AuthController {
         const { accessToken, refreshToken: newRefresh } =
             await this.authService.refreshTokens(refreshToken);
 
-        setRefreshCookie(res, newRefresh, this.configService);
+        setRefreshCookie(res, newRefresh, this.authConfig);
 
         return { accessToken };
     }

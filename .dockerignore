@@ -1,0 +1,40 @@
+# Both Compose builds use the repository root. Admit only build inputs.
+**
+!package.json
+!package-lock.json
+!webApi/package.json
+!webApi/nest-cli.json
+!webApi/tsconfig*.json
+!webApi/src/**/*.ts
+!webApi/src/**/*.hbs
+!webClient/package.json
+!webClient/tsconfig*.json
+!webClient/vite.config.ts
+!webClient/tailwind.config.ts
+!webClient/index.html
+!webClient/config/**/*.ts
+!webClient/src/**/*.ts
+!webClient/src/**/*.tsx
+!webClient/src/**/*.css
+!webClient/public/**/*.svg
+
+# Keep private files and generated trees excluded inside allowed source paths.
+# Match descendants directly so recursive source includes cannot retain empty files.
+**/.env*
+**/.env*/**
+**/.git
+**/.git/**
+**/.npmrc
+**/.npmrc/**
+**/.pgpass
+**/.pgpass/**
+**/pgpass
+**/pgpass/**
+**/node_modules
+**/node_modules/**
+**/dist
+**/dist/**
+**/coverage
+**/coverage/**
+**/.tmp
+**/.tmp/**

@@ -1,5 +1,8 @@
-import { Injectable } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
+import { Inject, Injectable } from '@nestjs/common';
+import {
+    AUTH_CONFIG,
+    type AuthConfig,
+} from '../../../infrastructure/config/application-config.module';
 import { JwtService } from '@nestjs/jwt';
 import { Request } from 'express';
 import { randomUUID } from 'crypto';
@@ -21,7 +24,6 @@ import { throwForbiddenException } from 'src/common/errors/throw-api-error';
 import {
     generateAccessToken,
     generateRefreshToken,
-    getRefreshMaxAge,
     refreshTokenDigest,
     refreshTokenDigestMatches,
     verifyRefreshToken,
@@ -31,7 +33,7 @@ import {
 export class AuthTokenService {
     constructor(
         private readonly jwtService: JwtService,
-        private readonly configService: ConfigService,
+        @Inject(AUTH_CONFIG) private readonly authConfig: AuthConfig,
         private readonly authSessionsService: AuthSessionsService,
     ) {}
 
@@ -43,7 +45,7 @@ export class AuthTokenService {
             sid: sessionId,
         });
         const refreshTokenHash = refreshTokenDigest(refreshToken);
-        const refreshMaxAge = getRefreshMaxAge(this.configService);
+        const refreshMaxAge = this.authConfig.refreshSeconds * 1000;
         const expiresAt = new Date(Date.now() + refreshMaxAge);
 
         await this.authSessionsService.createSession({
@@ -132,7 +134,7 @@ export class AuthTokenService {
     ): Promise<AuthTokens> {
         const accessToken = await generateAccessToken(
             this.jwtService,
-            this.configService,
+            this.authConfig,
             {
                 sub: payload.sub,
             },
@@ -140,7 +142,7 @@ export class AuthTokenService {
 
         const refreshToken = await generateRefreshToken(
             this.jwtService,
-            this.configService,
+            this.authConfig,
             {
                 sub: payload.sub,
                 sid: payload.sid,
@@ -156,7 +158,7 @@ export class AuthTokenService {
         try {
             return await verifyRefreshToken(
                 this.jwtService,
-                this.configService,
+                this.authConfig,
                 token,
             );
         } catch {

@@ -1,6 +1,9 @@
 import { Module } from '@nestjs/common';
 import { PassportModule } from '@nestjs/passport';
-import { ConfigModule, ConfigService } from '@nestjs/config';
+import {
+    AUTH_CONFIG,
+    type AuthConfig,
+} from '../../infrastructure/config/application-config.module';
 import { JwtModule, JwtModuleOptions } from '@nestjs/jwt';
 import { TypeOrmModule } from '@nestjs/typeorm';
 
@@ -18,25 +21,16 @@ import { UserToken } from './entity/user-token.entity';
 
 import { JwtStrategy } from './strategies/jwt-strategy';
 
-import { ExpiresIn } from './types/expires-in.type';
-
 @Module({
     imports: [
         UsersModule,
         EmailModule,
         PassportModule,
         JwtModule.registerAsync({
-            imports: [ConfigModule],
-            inject: [ConfigService],
-            // eslint-disable-next-line @typescript-eslint/require-await
-            useFactory: async (
-                configService: ConfigService,
-            ): Promise<JwtModuleOptions> => ({
-                secret: configService.getOrThrow<string>('JWT_SECRET'),
-                signOptions: {
-                    expiresIn:
-                        configService.get<ExpiresIn>('JWT_EXPIRES_IN') || '15m',
-                },
+            inject: [AUTH_CONFIG],
+            useFactory: (config: AuthConfig): JwtModuleOptions => ({
+                secret: config.accessSecret,
+                signOptions: { expiresIn: config.accessSeconds },
             }),
         }),
         TypeOrmModule.forFeature([AuthSession, UserToken]),
