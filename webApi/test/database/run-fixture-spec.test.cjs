@@ -5,6 +5,7 @@ const { runFixtureSpec } = require('./run-fixture-spec.cjs');
 
 const offline = 'test/database/live-target.spec.ts';
 const migration = 'test/database/migration.live-spec.ts';
+const migrationTransition = 'test/database/migration-transition.live-spec.ts';
 
 test('rejects missing, unknown, multiple and option arguments before Jest', async () => {
     const unexpectedDiscovery = () => assert.fail('Jest must not start');
@@ -24,7 +25,7 @@ test('rejects missing, unknown, multiple and option arguments before Jest', asyn
 });
 
 test('passes only the selected fixture spec and fixed options to Jest', async () => {
-    for (const spec of [offline, migration]) {
+    for (const spec of [offline, migration, migrationTransition]) {
         const calls = [];
         await runFixtureSpec([spec], (args) => calls.push(args));
         assert.deepEqual(calls, [

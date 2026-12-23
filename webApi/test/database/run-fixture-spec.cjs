@@ -3,6 +3,7 @@ const { resolve } = require('node:path');
 const approvedSpecs = new Set([
     'test/database/fixture-transport.spec.ts',
     'test/database/live-target.spec.ts',
+    'test/database/migration-transition.live-spec.ts',
     'test/database/migration-transport.live-spec.ts',
     'test/database/migration.live-spec.ts',
     'test/database/runtime-transport.live-spec.ts',
