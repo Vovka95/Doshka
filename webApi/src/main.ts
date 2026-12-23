@@ -18,6 +18,7 @@ void startRuntime(process.env, async (config) => {
     });
 
     await startApplication(app, config.port, () => {
+        if (config.mail.mode === 'capture') app.enableShutdownHooks();
         app.use(cookieParser());
         app.enableCors({ origin: [config.frontend], credentials: true });
 

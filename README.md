@@ -19,7 +19,7 @@ Doshka is a work-management application for individuals, freelancers and small t
 
 ## Local development
 
-**Local API startup is currently blocked.** The API requires mail capture and stops before connecting to PostgreSQL when the capture adapter is unavailable. The frontend and focused configuration tests can run independently.
+The Local API writes authentication email to a private temporary mailbox. See [how to inspect captured email](docs/development/environment-configuration.md#inspect-local-authentication-email). API startup also requires an approved Local database and Runtime role. The frontend and focused configuration tests can run independently.
 
 ### Prerequisites
 

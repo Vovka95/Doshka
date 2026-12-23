@@ -122,18 +122,4 @@ export function runtimeConfig(
     return Object.freeze({ environment, port, frontend, database, auth, mail });
 }
 
-// DSH-43 will supply the capture and fake adapters. Never fall back to live delivery.
-export function startupConfig(
-    input: EnvironmentInputs,
-    trusted?: RuntimePolicy,
-) {
-    const config = runtimeConfig(input, trusted);
-    if (config.mail.mode !== 'resend')
-        throw new ConfigurationError(
-            'MAIL_MODE',
-            'selected adapter unavailable',
-        );
-    return Object.freeze({ ...config, mail: config.mail });
-}
-
-export type StartupConfig = ReturnType<typeof startupConfig>;
+export type RuntimeConfig = ReturnType<typeof runtimeConfig>;

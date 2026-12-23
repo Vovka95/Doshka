@@ -2,7 +2,7 @@
 
 [Local setup](../../README.md#local-development) · [Infrastructure policy](../architecture/infrastructure-architecture.md) · [Operational boundaries](../ai/operational-boundaries.md)
 
-**Current availability.** Local frontend development and synthetic configuration tests can run independently. A correctly configured Local API stops at `MAIL_MODE` before database initialization because capture is unavailable. Production remains suspended under DSH-37. Configuration validation grants no authority to connect, migrate or deploy.
+**Current availability.** Local frontend development and synthetic configuration tests can run independently. Local API mail uses a temporary mailbox. API startup still requires verified Local database bindings. Production remains suspended under DSH-37. Configuration validation grants no authority to connect, migrate or deploy.
 
 ## Select the environment
 
@@ -71,15 +71,40 @@ Both processes require a complete `postgres` or `postgresql` URL with explicit u
 | `JWT_SECRET`, `JWT_REFRESH_SECRET` | Required distinct, independently generated signing secrets with at least 32 bytes each. Never reuse signing material across environments. |
 | `JWT_EXPIRES_IN` | Required. Use `15m` or `900s`. |
 | `JWT_REFRESH_EXPIRES_IN` | Required. Use `24h`, `1d`, `1440m` or `86400s`. This transitional lifetime also sets initial stored expiry and cookie age. It does not enforce inactivity. |
-| `EMAIL_FROM` | Required sender address except in fake mode. Use a synthetic `.invalid` address outside Production when supplied. |
+| `EMAIL_FROM` | Required sender address except in fake mode, which defaults to `sender@example.invalid`. Outside Production, any supplied sender must end in `.invalid`. |
 | `RESEND_API_KEY` | Required only for Production delivery. Forbidden in Local and Test, even if empty. Omit `RESEND_BASE_URL` and `RESEND_USER_AGENT` everywhere. |
 
 Use canonical HTTP or HTTPS origins without credentials, paths, trailing slashes, queries, fragments or wildcards. Production requires HTTPS. Browser security verification remains with A04-08.
 
+## Inspect Local authentication email
+
+Before starting the API against an approved Local database, set `MAIL_MODE=capture` and use a synthetic `EMAIL_FROM` such as `sender@example.invalid`. Unset the Resend settings. Use a synthetic account such as `person@example.invalid` for signup or an existing synthetic Local account for password recovery. The API startup log identifies the `Email capture directory`. Each successfully captured message is stored as a private JSON file named for its delivery ID. Its fields are `from`, `to`, `subject`, and rendered `html`.
+
+For Compose, run `npm run docker:webApi` from the repository root. In that shell, use `ls` on the logged directory and open the selected `.json` file locally. For a host process, inspect the logged path on the host. Check the message subject and confirm the link targets your approved Local frontend before opening it. Keep message contents and proof links out of shared logs, screenshots, reports, and Git.
+
+Capture has no listener, forwarding, or provider client. Normal application shutdown removes the mailbox. After a crash, check the logged directory belongs to the stopped API instance, then remove that directory or discard its stopped container. Keep temporary mailboxes private throughout their lifetime.
+
+### Local Compose email smoke test
+
+Obtain authorization to start the services and write synthetic auth records. Before starting, verify the revision, container and port isolation, volume ownership, and an already migrated Local database at `database:5432/doshka_local` with the restricted `doshka_runtime` role. DSH-39 owns verification of the database identity and privileges. If the schema needs preparation, stop for the separately authorized migration path under DSH-41. Start only the required services through a reviewed Compose invocation that skips migrations. The legacy `npm run docker:dev` chains a migration inside Runtime.
+
+1. Start the Local API in capture mode. Sign up with a unique synthetic `.invalid` address. Inspect the captured message inside the API container and check the recipient, confirmation subject, and proof link to the approved Local frontend.
+2. Use the synthetic confirmation link, request password recovery for the same account, and verify a separate message with the expected recipient, reset subject, and Local reset link. Keep proof URLs and message bodies out of shared evidence.
+3. Record the API container identity and mailbox path. Use `docker compose stop doshka_web_api` with the same approved Compose project and file settings. Check that the API exited gracefully and that Compose retained the container and database volume.
+4. Use `docker compose start doshka_web_api` with the same settings. Confirm the container identity is unchanged, the previous mailbox path is absent, and the new mailbox is empty. Request another permitted recovery send and verify that it creates a message in the new mailbox. Respect any recovery cooldown. Treat a forced stop, a replaced container, or a temporary mount that disappears on stop as inconclusive cleanup evidence.
+
+**Verified at application level.** The focused Backend tests verify synthetic messages, private capture, and mailbox removal when the Nest application closes.
+
+**Outstanding at container level.** Normal Compose shutdown, mailbox removal during that shutdown, and capture after restarting the same container still require this smoke run. The run depends on DSH-39 verification of the Local database identity and Runtime privileges. It also depends on DSH-41 if the schema requires preparation, and on DSH-42 if a safe Local startup invocation has yet to be established for the target. Record any missing prerequisite before attempting the run.
+
+## Verify Test email
+
+Use `APP_ENV=test`, `NODE_ENV=test`, and `MAIL_MODE=fake` for a Test runtime with independently approved disposable targets. A Nest test can resolve the internal `EMAIL_TRANSPORT` token from its fake module instance. Call `inspect()` to read captured messages, `failNextSend()` for a single failed delivery, and `reset()` to clear the mailbox and any queued failure. Successful fake deliveries are numbered sequentially within each mailbox. Use a fresh module instance per isolated test where possible. Test can also use `MAIL_MODE=capture` with a synthetic sender and a private temporary filesystem.
+
 ## Troubleshooting startup
 
 - **Missing or incompatible setting** — Check the named input and its source. Do not print configuration objects or connection strings.
-- **Selected adapter unavailable** — DSH-43 supplies capture and fake delivery. Never substitute live mail. API startup stops before loading the provider graph.
+- **Capture unavailable** — Check that the API process can create and write to its private temporary directory. A failed capture returns a delivery failure and writes a diagnostic without message content.
 - **Migration cannot start** — The legacy `docker:dev` command chains a migration inside Runtime. DSH-41 owns separate execution and DSH-42 owns safe Local commands. Do not inject Migration authority, enable synchronization or reset volumes to make startup pass.
 - **Frontend loads but API requests fail** — Frontend readiness does not establish API readiness. Keep the approved origin and investigate the API failure.
 
@@ -96,8 +121,10 @@ npm run test -w webApi -- --runInBand --runTestsByPath \
   src/infrastructure/config/migration.config.spec.ts \
   src/infrastructure/config/startup.spec.ts \
   src/infrastructure/config/typeorm-data-source.spec.ts \
-  src/features/auth/utils/auth-config.spec.ts
+  src/features/auth/utils/auth-config.spec.ts \
+  src/infrastructure/email/email.module.spec.ts \
+  src/features/auth/auth-email.spec.ts
 VITE_APP_ENV=test VITE_API_URL=https://api.doshka.invalid npm run web:build
 ~~~
 
-These checks use synthetic settings and mocks. They cannot establish live TLS, delivery, resource identity or container readiness. Keep the full HTTP suite disabled pending isolated Test infrastructure and explicit authorization under A02-01 and A02-02.
+These checks use synthetic settings, a temporary mailbox, and mocks. Live provider delivery, TLS, resource identity, and container readiness require separate evidence. Keep the full HTTP suite disabled pending isolated Test infrastructure and explicit authorization under A02-01 and A02-02.

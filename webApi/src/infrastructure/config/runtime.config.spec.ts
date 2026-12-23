@@ -1,9 +1,5 @@
 import { ConfigurationError, configurationDiagnostic } from './config-error';
-import {
-    runtimeConfig,
-    startupConfig,
-    type RuntimePolicy,
-} from './runtime.config';
+import { runtimeConfig, type RuntimePolicy } from './runtime.config';
 
 const local = {
     APP_ENV: 'local',
@@ -62,7 +58,7 @@ function fixture(environment: 'test' | 'production') {
     return { input, policy };
 }
 
-test('Local capture configuration is valid but cannot initialize live mail', () => {
+test('Local startup accepts capture configuration', () => {
     const config = runtimeConfig(local);
     expect(config).toMatchObject({
         environment: 'local',
@@ -80,7 +76,6 @@ test('Local capture configuration is valid but cannot initialize live mail', () 
     expect(config.mail).not.toHaveProperty('key');
     for (const part of [config, config.auth, config.mail])
         expect(Object.isFrozen(part)).toBe(true);
-    expect(() => startupConfig(local)).toThrow('adapter unavailable');
 });
 test.each(Object.keys(local))('Local requires %s', (key) => {
     for (const value of [undefined, '', '  '])
@@ -172,14 +167,12 @@ test.each([
         ),
     ).toThrow('FRONTEND_ORIGIN');
 });
-test('Test permits fake without sender or isolated capture, neither adapter exists yet', () => {
+test('Test startup accepts fake without a sender or isolated capture', () => {
     const { input, policy } = fixture('test');
     const fake = { ...input, EMAIL_FROM: undefined };
     expect(runtimeConfig(fake, policy).mail.mode).toBe('fake');
-    expect(() => startupConfig(fake, policy)).toThrow('adapter unavailable');
     const capture = { ...input, MAIL_MODE: 'capture' };
     expect(runtimeConfig(capture, policy).mail.mode).toBe('capture');
-    expect(() => startupConfig(capture, policy)).toThrow('adapter unavailable');
     expect(() =>
         runtimeConfig({ ...input, RESEND_API_KEY: 'synthetic' }, policy),
     ).toThrow('RESEND_API_KEY');
@@ -189,7 +182,7 @@ test('Test permits fake without sender or isolated capture, neither adapter exis
 });
 test('only fully validated Production settings can select live mail', () => {
     const { input, policy } = fixture('production');
-    const config = startupConfig(input, policy);
+    const config = runtimeConfig(input, policy);
     expect(config.mail).toMatchObject({
         mode: 'resend',
         key: 'synthetic',
@@ -202,17 +195,17 @@ test('only fully validated Production settings can select live mail', () => {
     });
     for (const key of ['RESEND_API_KEY', 'EMAIL_FROM'])
         expect(() =>
-            startupConfig({ ...input, [key]: undefined }, policy),
+            runtimeConfig({ ...input, [key]: undefined }, policy),
         ).toThrow(key);
     for (const mode of ['capture', 'fake'])
         expect(() =>
-            startupConfig({ ...input, MAIL_MODE: mode }, policy),
+            runtimeConfig({ ...input, MAIL_MODE: mode }, policy),
         ).toThrow('MAIL_MODE');
     expect(() =>
-        startupConfig({ ...input, RESEND_BASE_URL: 'override' }, policy),
+        runtimeConfig({ ...input, RESEND_BASE_URL: 'override' }, policy),
     ).toThrow('RESEND_BASE_URL');
     expect(() =>
-        startupConfig(
+        runtimeConfig(
             {
                 ...input,
                 FRONTEND_ORIGIN_WWW: 'https://www.release.example.invalid',

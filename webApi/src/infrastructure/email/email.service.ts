@@ -3,20 +3,20 @@ import {
     MAIL_CONFIG,
     type MailConfig,
 } from '../config/application-config.module';
-import { Resend } from 'resend';
+import { EMAIL_TRANSPORT, type EmailTransport } from './email-transport';
 import { join } from 'path';
 
 import { renderEmailTemplate } from './utils/email-templates';
 
 @Injectable()
 export class EmailService {
-    private readonly resend: Resend;
     private readonly templateDir: string;
     private readonly logger = new Logger(EmailService.name);
 
-    constructor(@Inject(MAIL_CONFIG) private readonly config: MailConfig) {
-        this.resend = new Resend(this.config.key);
-
+    constructor(
+        @Inject(MAIL_CONFIG) private readonly config: MailConfig,
+        @Inject(EMAIL_TRANSPORT) private readonly transport: EmailTransport,
+    ) {
         this.templateDir = join(__dirname, 'templates');
     }
 
@@ -25,11 +25,11 @@ export class EmailService {
     }
 
     private get from() {
-        return `Doshka Team <${this.config.sender}>`;
+        return `Doshka Team <${'sender' in this.config ? this.config.sender : 'sender@example.invalid'}>`;
     }
 
     async getEmailById(id: string) {
-        return this.resend.emails.get(id);
+        return this.transport.getEmailById?.(id) ?? null;
     }
 
     async sendEmailConfirmation(to: string, token: string, firstName: string) {
@@ -44,7 +44,7 @@ export class EmailService {
             },
         );
 
-        const { data, error } = await this.resend.emails.send({
+        const { data, error } = await this.transport.send({
             from: this.from,
             to,
             subject: 'Confirm your email',
@@ -71,7 +71,7 @@ export class EmailService {
             },
         );
 
-        const { data, error } = await this.resend.emails.send({
+        const { data, error } = await this.transport.send({
             from: this.from,
             to,
             subject: 'Reset your Doshka password',

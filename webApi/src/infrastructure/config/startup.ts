@@ -2,18 +2,18 @@ import type { INestApplication } from '@nestjs/common';
 import type { EnvironmentInputs } from './config.types';
 import { loadRuntimeInputs } from './environment.config';
 import {
-    startupConfig,
+    runtimeConfig,
     type RuntimePolicy,
-    type StartupConfig,
+    type RuntimeConfig,
 } from './runtime.config';
 
 export async function startRuntime(
     input: EnvironmentInputs,
-    initialize: (config: StartupConfig) => Promise<void>,
+    initialize: (config: RuntimeConfig) => Promise<void>,
     trusted?: RuntimePolicy,
     readLocal?: (path: string) => string,
 ): Promise<void> {
-    const config = startupConfig(loadRuntimeInputs(input, readLocal), trusted);
+    const config = runtimeConfig(loadRuntimeInputs(input, readLocal), trusted);
     await initialize(config);
 }
 

@@ -5,7 +5,7 @@ import { AppController } from './app.controller';
 import { AppService } from './app.service';
 
 import { ApplicationConfigModule } from './infrastructure/config/application-config.module';
-import type { StartupConfig } from './infrastructure/config/runtime.config';
+import type { RuntimeConfig } from './infrastructure/config/runtime.config';
 import { DatabaseModule } from './infrastructure/database/database.module';
 import { EmailModule } from './infrastructure/email/email.module';
 import { AuthModule } from './features/auth/auth.module';
@@ -25,7 +25,7 @@ import { CleanupModule } from './infrastructure/cleanup/cleanup.module';
     providers: [AppService],
 })
 export class AppModule {
-    static register(config: StartupConfig): DynamicModule {
+    static register(config: RuntimeConfig): DynamicModule {
         return {
             module: AppModule,
             imports: [ApplicationConfigModule.register(config)],

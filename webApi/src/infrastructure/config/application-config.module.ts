@@ -1,17 +1,17 @@
 import { Module, type DynamicModule } from '@nestjs/common';
-import type { StartupConfig } from './runtime.config';
+import type { RuntimeConfig } from './runtime.config';
 
 export const AUTH_CONFIG = Symbol('Auth configuration');
 export const DATABASE_CONFIG = Symbol('Runtime database configuration');
 export const MAIL_CONFIG = Symbol('Mail configuration');
 
-export type AuthConfig = StartupConfig['auth'];
-export type MailConfig = StartupConfig['mail'] &
-    Pick<StartupConfig, 'frontend'>;
+export type AuthConfig = RuntimeConfig['auth'];
+export type MailConfig = RuntimeConfig['mail'] &
+    Pick<RuntimeConfig, 'frontend'>;
 
 @Module({})
 export class ApplicationConfigModule {
-    static register(config: StartupConfig): DynamicModule {
+    static register(config: RuntimeConfig): DynamicModule {
         const mail: MailConfig = Object.freeze({
             ...config.mail,
             frontend: config.frontend,
