@@ -48,8 +48,8 @@ function composeConfig(files, profiles = [], credential) {
 }
 
 test('ordinary startup uses the base config and never includes Migration', () => {
-    assert.equal(scripts['docker:dev'], `docker compose -f ${base} up -d`);
-    const { services, secrets } = composeConfig([base], ['*'], canary);
+    assert.equal(scripts['docker:dev'], 'node infrastructure/local-compose.cjs dev');
+    const { services, secrets, volumes } = composeConfig([base], ['*'], canary);
     assert.deepEqual(Object.keys(services).sort(), [
         'database',
         'doshka_web_api',
@@ -59,14 +59,19 @@ test('ordinary startup uses the base config and never includes Migration', () =>
     assert.equal(secrets?.migration_database_url, undefined);
     for (const service of Object.values(services)) {
         assert.equal(service.environment?.MIGRATION_DATABASE_URL, undefined);
+        assert.equal(service.container_name, undefined);
+        for (const port of service.ports) {
+            assert.equal(port.host_ip, '127.0.0.1');
+        }
     }
+    assert.deepEqual(Object.keys(volumes).sort(), ['db_data', 'pgadmin_data']);
     assert.equal(composeConfig([base, overlay]).services.migration, undefined);
 });
 
 test('the explicit command selects a one-shot service with its own credential', () => {
     assert.equal(
         scripts['docker:migration:run'],
-        `docker compose -f ${base} -f ${overlay} run --rm --no-deps --build migration`,
+        'node infrastructure/local-compose.cjs migration:run',
     );
     assert.equal(scripts['docker:migration:generate'], undefined);
     const { services, secrets } = composeConfig(

@@ -53,7 +53,7 @@ Open `http://localhost:5173`. Vite requires that port and uses `--host`, so chec
 
 ### Start the Local stack
 
-Run `npm run docker:dev` after verifying that the approved Local database already has a compatible schema and the restricted Runtime role has the required grants. On a fresh database, start only the database service, provision it, apply the reviewed migrations through the dedicated one-shot service, and grant Runtime access before starting the stack. Migration execution and provisioning each require separate authorization. Follow the [Local setup and transition procedure](docs/development/database-role-provisioning.md) and the [migration command contract](docs/development/environment-configuration.md#apply-a-reviewed-migration).
+Run `npm run docker:dev` after verifying that the approved Local database already has a compatible schema and the restricted Runtime role has the required grants. On a fresh database, run `npm run docker:db:start` to start only the database service, provision it, apply the reviewed migrations through the dedicated one-shot service, and grant Runtime access before starting the stack. Migration execution and provisioning each require separate authorization. Follow the [Local setup and transition procedure](docs/development/database-role-provisioning.md) and the [migration command contract](docs/development/environment-configuration.md#apply-a-reviewed-migration).
 
 ## Commands and side effects
 
@@ -61,7 +61,9 @@ Run from the repository root. Check [root](package.json), [Frontend](webClient/p
 
 | Command | Effect |
 | --- | --- |
-| `npm run docker:ps` / `npm run docker:stop` | List services / bring down the stack without requesting named volume removal |
+| `npm run docker:ps` / `npm run docker:logs` | List Local services / follow their logs |
+| `npm run docker:stop` | Remove Local containers and the project network while retaining named volumes |
+| `npm run docker:db` | Open `psql` in the Local `database` service with its configured initialization login |
 | `npm run web:ci` / `npm run api:ci` | Install workspace dependencies including dev dependencies. Install scripts may run |
 | `npm run web:lint` | Lint without automatic fixes |
 | `npm run api:lint` | **Writes source** through ESLint auto-fix |
@@ -69,7 +71,7 @@ Run from the repository root. Check [root](package.json), [Frontend](webClient/p
 | `npm run test:config -w webClient` | Compile and run focused frontend configuration tests |
 | `npm run test -w webApi` / `npm run test:e2e -w webApi` | Run Jest / HTTP suite. Inspect startup and verify isolated disposable Test dependencies first |
 
-**Data loss warning.** `docker:stop:volumes` removes volumes. `docker:reset` removes volumes, rebuilds and starts the stack. Both require separate destructive-operation authorization and safeguards. Keep them out of setup and routine troubleshooting.
+**Destructive maintenance.** `npm run docker:maintenance:remove-volumes` requires separate authorization and interactive confirmation. It permanently removes Local PostgreSQL and pgAdmin volumes. Follow the [Local targeting, backup and recovery procedure](docs/development/environment-configuration.md#local-docker-commands).
 
 ## Verification and contribution
 

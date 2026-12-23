@@ -1,12 +1,11 @@
 services:
     doshka_web_client:
-        container_name: doshka_web_client
         build:
             context: ../
             dockerfile: ./infrastructure/docker/webClient.Dockerfile
             target: development
         ports:
-            - "${FRONTEND_PORT:?required}:${FRONTEND_PORT:?required}"
+            - "127.0.0.1:${FRONTEND_PORT:?required}:${FRONTEND_PORT:?required}"
         environment:
             VITE_APP_ENV: local
             FRONTEND_PORT: "${FRONTEND_PORT:?required}"
@@ -18,13 +17,12 @@ services:
             - doshka_web_api
 
     doshka_web_api:
-        container_name: doshka_web_api
         build:
             context: ../
             dockerfile: ./infrastructure/docker/webApi.Dockerfile
             target: development
         ports:
-            - "${PORT:?required}:${PORT:?required}"
+            - "127.0.0.1:${PORT:?required}:${PORT:?required}"
         environment:
             APP_ENV: local
             NODE_ENV: development
@@ -38,7 +36,6 @@ services:
 
     database:
         image: postgres:16
-        container_name: doshka_db
         restart: always
         environment:
             POSTGRES_DB: ${DATABASE_NAME:?required}
@@ -50,13 +47,12 @@ services:
             timeout: 5s
             retries: 10
         ports:
-            - "${DATABASE_PORT:?required}:5432"
+            - "127.0.0.1:${DATABASE_PORT:?required}:5432"
         volumes:
             - db_data:/var/lib/postgresql/data
 
     pgadmin:
         image: dpage/pgadmin4
-        container_name: doshka_pgadmin
         restart: always
         environment:
             PGADMIN_DEFAULT_EMAIL: ${PGADMIN_EMAIL:?required}
@@ -64,7 +60,7 @@ services:
             PGADMIN_CONFIG_SERVER_MODE: "False"
             PGADMIN_CONFIG_MASTER_PASSWORD_REQUIRED: "False"
         ports:
-            - "${PGADMIN_PORT:?required}:80"
+            - "127.0.0.1:${PGADMIN_PORT:?required}:80"
         volumes:
             - pgadmin_data:/var/lib/pgadmin
             - ./pgadmin/servers.json:/pgadmin4/servers.json:ro

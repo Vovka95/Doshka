@@ -17,7 +17,7 @@ Use the exact lowercase values. The launching process selects the environment be
 
 ## Local sources and precedence
 
-1. The root Docker scripts select [infrastructure/docker-compose.yml](../../infrastructure/docker-compose.yml). Use [infrastructure/.env.example](../../infrastructure/.env.example) as the template for `infrastructure/.env`. Compose uses it for interpolation. Shell values can override the file. Check the working directory and any alternative Compose inputs without printing resolved settings.
+1. The root Docker scripts use [infrastructure/.env.example](../../infrastructure/.env.example) as the template for `infrastructure/.env`. The runner reads that file with Node’s `util.parseEnv` and supplies only the listed Compose inputs. Values are literal. Unset inherited Compose controls and any shell bindings for the listed inputs before running the commands.
 2. Compose explicitly maps each service's inputs. It does not inject a shared `env_file`. Existing bind mounts expose `webApi` at `/app/webApi` and `webClient` at `/app/webClient`.
 3. [Runtime loading](../../webApi/src/infrastructure/config/environment.config.ts) resolves `webApi/.env.backend` from the source or compiled configuration module. [Frontend loading](../../webClient/config/load-public-config.ts) resolves `webClient/.env.frontend` relative to the loader module. The expected container paths are `/app/webApi/.env.backend` and `/app/webClient/.env.frontend`.
 4. Both loaders accept files only in Local. They use Node's `util.parseEnv` without variable expansion. Process values win, including blanks. Conflicting file identities fail. An absent file is allowed if the process supplies all required values. Read or parse failures stop initialization. Use a Node version with `parseEnv` for file loading. Vite's automatic dotenv loading is disabled.
@@ -31,7 +31,31 @@ Keep secrets outside browser inputs, source control, build contexts and logs. Ne
 | PostgreSQL | `DATABASE_NAME=doshka_local`, `DATABASE_USERNAME`, `DATABASE_PASSWORD` map to image initialization settings. `DATABASE_PORT` publishes internal port 5432. Initialization credentials do not establish Runtime or Migration privileges. |
 | pgAdmin | `PGADMIN_EMAIL`, `PGADMIN_PASSWORD` and `PGADMIN_PORT` are required while this service is configured. Use separate Local administration credentials. |
 
-Replace all angle-bracket placeholders. Choose distinct available host ports in 1–65535. Compose requires nonempty interpolation values. Application validators enforce the fixed browser and listener bindings. Changing initialization inputs does not provision roles in an existing persistent database.
+Replace all angle-bracket placeholders. Use the fixed frontend and API ports and select distinct available PostgreSQL and pgAdmin host ports in 1–65535. All four services publish to IPv4 loopback. The runner validates the Compose inputs and the application validators enforce the browser and listener bindings. Changing initialization inputs does not provision roles in an existing persistent database.
+
+## Local Docker commands
+
+Run the npm commands from the repository root using Docker Compose and a Node.js version that provides `util.parseEnv`. The runner selects the `infrastructure` Compose project and the repository’s base file. It checks the active Docker context for a local Unix socket, pins that context, rejects `DOCKER_HOST`, `COMPOSE_*` overrides and non-Local application identities, and requires `DATABASE_NAME=doshka_local`. The Local socket is a prerequisite. Independently verify that it belongs to the intended Local daemon, especially if a socket is forwarded. Use one checkout at a time for this project on a daemon.
+
+| Command | Effect |
+| --- | --- |
+| `npm run docker:dev` | Starts the base stack detached and uses the existing prepared database. The migration overlay is excluded. |
+| `npm run docker:stop` | Takes down the containers and network. The PostgreSQL and pgAdmin named volumes persist. |
+| `npm run docker:ps` / `npm run docker:logs` | Lists services / follows service logs. |
+| `npm run docker:build` / `npm run docker:build:no-cache` | Builds Local application images with the normal cache / with the cache disabled. |
+| `npm run docker:db:start` | Starts just PostgreSQL for separately authorized provisioning. |
+| `npm run docker:db` | Opens `psql` in the `database` service with its configured initialization login and database. Keep SQL within your authorized operation. |
+| `npm run docker:webApi` / `npm run docker:webClient` | Opens a shell in the selected running application service. |
+| `npm run docker:pgAdmin` | Opens the configured Local pgAdmin URL on macOS. |
+| `npm run docker:migration:run` | Runs the dedicated Migration service only after separate authorization and target verification. |
+
+Compose now derives container names from the project and service names. Use service keys for shell and diagnostics. Before adopting these commands, check the existing stack and volume ownership using the approved old context and Compose project. The previous default project was `infrastructure`. Its `infrastructure_db_data` and `infrastructure_pgadmin_data` volumes are reused when their ownership matches. If you previously used a different project name or checkout, stop and identify its volumes and recovery path before starting the new project. Moving data to a new project is a separate operation. The new project can start with empty volumes if it cannot see the old ones.
+
+### Remove Local volumes
+
+The old `docker:reset` and `docker:stop:volumes` scripts have been removed. Use `npm run docker:maintenance:remove-volumes` only with separate destructive-operation authorization. Verify the context, project, volume ownership and impact. Back up the data you need and verify that you can restore it before proceeding. The command requires an interactive terminal and asks you to type both project volume names in an exact confirmation phrase. It takes the stack down and deletes its PostgreSQL and pgAdmin volumes.
+
+For recovery, restore the approved backups to the intended Local project and check schema compatibility and role grants. For recreation, use the [fresh database provisioning procedure](database-role-provisioning.md), including separately authorized provisioning and migration, and reconfigure pgAdmin as needed. Start the prepared stack explicitly after either procedure.
 
 ## Trusted policies
 
@@ -98,11 +122,11 @@ Capture has no listener, forwarding, or provider client. Normal application shut
 
 ### Local Compose email smoke test
 
-Obtain authorization to start the services and write synthetic auth records. Before starting, verify the revision, container and port isolation, volume ownership, and the identity of the Local database at `database:5432/doshka_local`. Confirm that the reviewed schema is already applied and that `doshka_runtime` has the [required effective privileges](database-role-provisioning.md#role-and-grant-requirements) on that target. If the schema needs preparation, follow the separately authorized Migration procedure. Start the prepared stack with `npm run docker:dev` or select only the required services in the base Compose file.
+Obtain authorization to start the services and write synthetic auth records. Before starting, verify the revision, container and port isolation, volume ownership, and the identity of the Local database at `database:5432/doshka_local`. Confirm that the reviewed schema is already applied and that `doshka_runtime` has the [required effective privileges](database-role-provisioning.md#role-and-grant-requirements) on that target. If the schema needs preparation, follow the separately authorized Migration procedure. Start the prepared stack with `npm run docker:dev`.
 
 1. Start the Local API in capture mode. Sign up with a unique synthetic `.invalid` address. Inspect the captured message inside the API container and check the recipient, confirmation subject, and proof link to the approved Local frontend.
 2. Use the synthetic confirmation link, request password recovery for the same account, and verify a separate message with the expected recipient, reset subject, and Local reset link. Keep proof URLs and message bodies out of shared evidence.
-3. Record the API container identity and mailbox path. Use `docker compose stop doshka_web_api` with the same approved Compose project and file settings. Check that the API exited gracefully and that Compose retained the container and database volume.
+3. Record the API container identity and mailbox path. Use `docker compose stop doshka_web_api` with the same approved Compose context, project, base file and interpolation settings. Check that the API exited gracefully and that Compose retained the container and database volume.
 4. Use `docker compose start doshka_web_api` with the same settings. Confirm the container identity is unchanged, the previous mailbox path is absent, and the new mailbox is empty. Request another permitted recovery send and verify that it creates a message in the new mailbox. Respect any recovery cooldown. Treat a forced stop, a replaced container, or a temporary mount that disappears on stop as inconclusive cleanup evidence.
 
 **Verified at application level.** The focused Backend tests verify synthetic messages, private capture, and mailbox removal when the Nest application closes.
