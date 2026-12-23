@@ -61,6 +61,10 @@ if [ "$mode" = start ]; then
             ;;
         *) fail 'Invalid PostgreSQL fixture TLS mode.' ;;
     esac
+    # Keep the entrypoint's executable check off the Docker Desktop bind mount.
+    if ! install -m 0644 /db-fixture/init.sh /docker-entrypoint-initdb.d/10-db-fixture.sh; then
+        fail 'Could not stage the PostgreSQL fixture init hook.'
+    fi
     exec docker-entrypoint.sh "$@"
 fi
 

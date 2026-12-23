@@ -20,5 +20,5 @@ services:
             - /var/lib/postgresql/data
         volumes:
             - ./provision.sh:/db-fixture/provision.sh:ro
-            - ./init.sh:/docker-entrypoint-initdb.d/10-db-fixture.sh:ro
+            - ./init.sh:/db-fixture/init.sh:ro
             - ./sql:/db-fixture/sql:ro

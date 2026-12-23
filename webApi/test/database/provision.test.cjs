@@ -30,11 +30,11 @@ function provision(t, mode, overrides = {}) {
     const calls = join(bin, 'calls');
     const fakeCommand = [
         '#!/bin/sh',
-        'printf "%s\\n" "${0##*/}" "$@" > "$CALLS"',
+        'printf "%s\\n" "${0##*/}" "$@" >> "$CALLS"',
         'exit "${FAKE_EXIT:-0}"',
         '',
     ].join('\n');
-    for (const command of ['docker-entrypoint.sh', 'psql']) {
+    for (const command of ['docker-entrypoint.sh', 'install', 'psql']) {
         writeFileSync(join(bin, command), fakeCommand, { mode: 0o700 });
     }
     writeFileSync(
@@ -121,10 +121,15 @@ test('a psql failure stops provisioning and emits a sanitized diagnostic', (t) =
     );
 });
 
-test('the plaintext startup stays explicit and an unknown TLS mode fails closed', (t) => {
+test('plaintext startup stages a non-executable init hook before running the entrypoint', (t) => {
     const plaintext = provision(t, 'start');
     assert.equal(plaintext.status, 0);
     assert.deepEqual(plaintext.args, [
+        'install',
+        '-m',
+        '0644',
+        '/db-fixture/init.sh',
+        '/docker-entrypoint-initdb.d/10-db-fixture.sh',
         'docker-entrypoint.sh',
         'postgres',
         '-c',
@@ -132,6 +137,20 @@ test('the plaintext startup stays explicit and an unknown TLS mode fails closed'
         '-c',
         'ssl=off',
     ]);
+});
+
+test('startup stops before invoking the entrypoint when hook staging fails', (t) => {
+    const result = provision(t, 'start', { FAKE_EXIT: '1' });
+    assert.equal(result.status, 1);
+    assert.equal(
+        result.stderr,
+        'Could not stage the PostgreSQL fixture init hook.\n',
+    );
+    assert.equal(result.args[0], 'install');
+    assert.ok(!result.args.includes('docker-entrypoint.sh'));
+});
+
+test('an unknown TLS mode fails closed before staging the init hook', (t) => {
     const invalid = provision(t, 'start', { DB_FIXTURE_SERVER_TLS: 'true' });
     assert.equal(invalid.status, 1);
     assert.deepEqual(invalid.args, []);

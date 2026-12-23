@@ -6,7 +6,7 @@ Use the dedicated Compose file with an empty interpolation file and a fresh 24-c
 
 The database container receives all three synthetic credentials for initialization. Runtime and Migration clients receive only their respective credential and an independently checked target descriptor. Resolve the loopback port from the verified project and check the expected database and role. Never pass the Compose interpolation environment to either client.
 
-1. The image invokes `init.sh` during first initialization. The bootstrap SQL keeps database and extension ownership with the fixture administrator, gives Migration schema creation privileges, and grants Runtime schema usage with no table access at this stage.
+1. The fixture stages the read-only bind-mounted init hook as a regular, non-executable file inside the container so the image entrypoint sources it during first initialization. The bootstrap SQL keeps database and extension ownership with the fixture administrator, gives Migration schema creation privileges, and grants Runtime schema usage with no table access at this stage.
 2. After an authorized Migration run creates the application tables, invoke `/bin/sh /db-fixture/provision.sh grants` inside the verified database container. It requires the bootstrap marker and Migration-owned application tables before granting Runtime access. The migration history receives no Runtime grant.
 3. Before authorized teardown, match the running PostgreSQL service and its project to the run ID. Scope cleanup to that project.
 
