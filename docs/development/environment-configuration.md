@@ -51,6 +51,16 @@ Run the npm commands from the repository root using Docker Compose and a Node.js
 
 Compose now derives container names from the project and service names. Use service keys for shell and diagnostics. Before adopting these commands, check the existing stack and volume ownership using the approved old context and Compose project. The previous default project was `infrastructure`. Its `infrastructure_db_data` and `infrastructure_pgadmin_data` volumes are reused when their ownership matches. If you previously used a different project name or checkout, stop and identify its volumes and recovery path before starting the new project. Moving data to a new project is a separate operation. The new project can start with empty volumes if it cannot see the old ones.
 
+### Use pgAdmin with a custom PostgreSQL username
+
+On first-time setup, open Local pgAdmin after starting the prepared stack. The preloaded `doshka_db` registration uses `doshka_admin`. If you initialized PostgreSQL with a different administrator username, update the registration before connecting.
+
+If you already have a pgAdmin volume, update the saved registration in place. Changing `DATABASE_USERNAME` in `infrastructure/.env` does not rename a role in the existing PostgreSQL cluster or change the saved pgAdmin registration. Use the approved Local administrator role that actually exists on that cluster. Keep the existing volume and other registrations.
+
+1. In pgAdmin, select `doshka_db` or the saved registration for this Local database. Disconnect it if it is connected, then open **Properties** from the server's context menu.
+2. On the **Connection** tab, set **Host name/address** to `database`, **Port** to `5432`, **Maintenance database** to `doshka_local`, and **Username** to your Local PostgreSQL administrator role. On the **Parameters** tab, keep **SSL mode** set to `Disable` for this private Local service network.
+3. Save the registration. If pgAdmin has a password saved for the previous username, select **Clear Saved Password** for this registration. Select **Connect Server**, enter the administrator password at the prompt, and leave **Save Password** unchecked. [pgAdmin connection instructions](https://www.pgadmin.org/docs/pgadmin4/latest/connect_to_server.html) · [Server dialog fields](https://www.pgadmin.org/docs/pgadmin4/latest/server_dialog.html)
+
 ### Remove Local volumes
 
 The old `docker:reset` and `docker:stop:volumes` scripts have been removed. Use `npm run docker:maintenance:remove-volumes` only with separate destructive-operation authorization. Verify the context, project, volume ownership and impact. Back up the data you need and verify that you can restore it before proceeding. The command requires an interactive terminal and asks you to type both project volume names in an exact confirmation phrase. It takes the stack down and deletes its PostgreSQL and pgAdmin volumes.
