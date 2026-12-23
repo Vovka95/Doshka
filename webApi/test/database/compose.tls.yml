@@ -1,0 +1,12 @@
+services:
+    postgres:
+        environment:
+            DB_FIXTURE_SERVER_TLS: '1'
+        volumes:
+            - type: bind
+              source: ${DB_FIXTURE_TLS_DIRECTORY:?required}
+              target: /db-fixture/tls
+              read_only: true
+              bind:
+                  create_host_path: false
+            - ./pg_hba.tls.conf:/db-fixture/pg_hba.tls.conf:ro
