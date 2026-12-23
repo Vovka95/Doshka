@@ -111,7 +111,7 @@ Run the boundary test with Node, Docker BuildKit, Compose and `tar` on a confirm
 node --test infrastructure/test/container-build-boundaries.test.cjs
 ```
 
-The test stages application inputs under a temporary directory, adds synthetic credential files and resolves Compose with synthetic settings. It verifies both effective allowlists and the root fallback through BuildKit, builds both application services with and without cache, and inspects image configuration and saved layers. It starts only short-lived, network-disabled file-check containers. It does not run Compose startup, migrations or data services. Build artifacts use unique local image tags, printed by the test. Set `CONTAINER_BUILD_PROBE_ONLY=1` to check contexts without building the application images.
+The test stages application inputs under a temporary directory, adds synthetic credential files and resolves Compose with synthetic settings. It verifies both effective allowlists and the root fallback through BuildKit. It checks plain build output on stdout and stderr for the synthetic credential marker, including when Docker exits with an error. The test builds both application images without cache and inspects their configuration and saved layers before replacing them. It then rebuilds each service with cache enabled, confirms reuse of each dependency install step and inspects each resulting image. It starts only short-lived, network-disabled file-check containers. It does not run Compose startup, migrations or data services. Build artifacts use unique local image tags, printed by the test. Set `CONTAINER_BUILD_PROBE_ONLY=1` to check contexts without building the application images.
 
 ## Verify Test email
 

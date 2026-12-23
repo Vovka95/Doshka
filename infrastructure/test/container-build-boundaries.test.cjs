@@ -71,18 +71,52 @@ const blocked = [
     ),
 ];
 
-function run(command, args, options, description) {
+function runCaptured(command, args, options, description, checkOutput) {
     const result = spawnSync(command, args, {
         encoding: 'utf8',
         maxBuffer: 32 * 1024 * 1024,
         timeout: 600_000,
         ...options,
     });
-    // Keep subprocess output private, even if a regression prints a canary.
+    checkOutput?.(result, description);
     if (result.status !== 0) {
         throw new Error(`${description} failed (${result.error?.code ?? result.signal ?? result.status})`);
     }
-    return result.stdout;
+    return result;
+}
+
+function run(command, args, options, description) {
+    return runCaptured(command, args, options, description).stdout;
+}
+
+function runBuild(command, args, options, description) {
+    return runCaptured(command, args, options, description, (result, step) => {
+        const affected = ['stdout', 'stderr'].filter((stream) => result[stream]?.includes(marker));
+        if (affected.length > 0) {
+            throw new Error(`${step}: synthetic credential detected in ${affected.join(' and ')}`);
+        }
+    });
+}
+
+test('Subprocess diagnostics detect synthetic credentials before handling exit status', () => {
+    for (const stream of ['stdout', 'stderr']) {
+        for (const status of [0, 1]) {
+            const child = `process.${stream}.write(process.env.FIXTURE_MARKER); process.exitCode = ${status};`;
+            assert.throws(
+                () => runBuild(process.execPath, ['-e', child],
+                    { env: { FIXTURE_MARKER: marker } }, 'Synthetic build step'),
+                { message: `Synthetic build step: synthetic credential detected in ${stream}` },
+            );
+        }
+    }
+});
+
+function assertInstallCacheHit({ stdout, stderr }, script) {
+    const lines = (stdout + '\n' + stderr).split(/\r?\n/);
+    const install = lines.find((line) => line.endsWith(` RUN npm run ${script}`));
+    const vertex = install?.match(/^#\d+/)?.[0];
+    assert.ok(vertex && lines.includes(`${vertex} CACHED`),
+        `Expected BuildKit to reuse the ${script} dependency install step`);
 }
 
 function copyInput(staging, file) {
@@ -117,13 +151,13 @@ function stageInputs(staging) {
     }
 }
 
-function verifyContext(docker, staging, temp, dockerfile, inputs, excluded) {
+function verifyContext(dockerBuild, staging, temp, dockerfile, inputs, excluded) {
     const source = path.join(staging, dockerfile);
     const original = fs.existsSync(source) ? fs.readFileSync(source) : undefined;
     const output = fs.mkdtempSync(path.join(temp, 'context-'));
     try {
         fs.writeFileSync(source, 'FROM scratch\nCOPY . /\n');
-        docker(['build', '--network=none', '--file', dockerfile,
+        dockerBuild(['build', '--progress=plain', '--network=none', '--file', dockerfile,
             '--output', 'type=local,dest=' + output, '.'], `Export context with ${dockerfile}`);
         for (const file of inputs) {
             assert.ok(fs.existsSync(path.join(output, file)), `Required context input missing: ${file}`);
@@ -201,8 +235,11 @@ test('Compose build contexts and development images exclude local credentials', 
         fs.writeFileSync(path.join(config, 'config.json'), JSON.stringify({ cliPluginsExtraDirs: [plugins] }));
     }
     const env = { PATH: process.env.PATH, HOME: temp, DOCKER_CONFIG: config, BUILDX_CONFIG: config };
+    const dockerHost = ['--host', 'unix://' + socket];
     const docker = (args, description) =>
-        run('docker', ['--host', 'unix://' + socket, ...args], { cwd: staging, env }, description);
+        run('docker', [...dockerHost, ...args], { cwd: staging, env }, description);
+    const dockerBuild = (args, description) =>
+        runBuild('docker', [...dockerHost, ...args], { cwd: staging, env }, description);
 
     stageInputs(staging);
     const envFile = path.join(temp, 'compose.env');
@@ -223,10 +260,10 @@ test('Compose build contexts and development images exclude local credentials', 
         { context: fs.realpathSync(staging), dockerfile, target: 'development' });
         assert.ok(fs.readdirSync(path.join(staging, path.dirname(dockerfile))).includes(path.basename(dockerfile)));
         const sibling = workspaces.find((name) => name !== workspace);
-        verifyContext(docker, staging, temp, dockerfile, [...rootInputs, ...required[workspace]],
+        verifyContext(dockerBuild, staging, temp, dockerfile, [...rootInputs, ...required[workspace]],
             [...blocked, ...required[sibling]]);
     }
-    verifyContext(docker, staging, temp, 'infrastructure/docker/context-probe.Dockerfile',
+    verifyContext(dockerBuild, staging, temp, 'infrastructure/docker/context-probe.Dockerfile',
         [...rootInputs, ...Object.values(required).flat()], blocked);
 
     if (process.env.CONTAINER_BUILD_PROBE_ONLY === '1') {
@@ -234,11 +271,20 @@ test('Compose build contexts and development images exclude local credentials', 
         return;
     }
 
-    docker([...compose, 'build'], 'Build both Compose development images');
-    docker([...compose, 'build', '--no-cache'], 'Rebuild both Compose development images without cache');
+    const build = [...compose, '--progress=plain', 'build'];
+    dockerBuild([...build, '--no-cache'], 'Build both Compose development images without cache');
     const images = [project + '-doshka_web_api', project + '-doshka_web_client'];
     t.diagnostic('Synthetic image tags: ' + images.join(', '));
     for (const [index, image] of images.entries()) {
         await verifyImage(docker, temp, env, image, workspaces[index]);
+    }
+    t.diagnostic('Both no-cache images passed config, layer and file inspection.');
+
+    for (const [index, service] of ['doshka_web_api', 'doshka_web_client'].entries()) {
+        const script = index === 0 ? 'api:ci' : 'web:ci';
+        const diagnostics = dockerBuild([...build, service], `Rebuild ${service} with cache enabled`);
+        assertInstallCacheHit(diagnostics, script);
+        await verifyImage(docker, temp, env, images[index], workspaces[index]);
+        t.diagnostic(`${service} reused its dependency install and passed config, layer and file inspection.`);
     }
 });
