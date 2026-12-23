@@ -19,12 +19,22 @@
 !webClient/public/**/*.svg
 
 # Keep private files and generated trees excluded inside allowed source paths.
+# Match descendants directly so recursive source includes cannot retain empty files.
 **/.env*
+**/.env*/**
 **/.git
+**/.git/**
 **/.npmrc
+**/.npmrc/**
 **/.pgpass
+**/.pgpass/**
 **/pgpass
+**/pgpass/**
 **/node_modules
+**/node_modules/**
 **/dist
+**/dist/**
 **/coverage
+**/coverage/**
 **/.tmp
+**/.tmp/**
