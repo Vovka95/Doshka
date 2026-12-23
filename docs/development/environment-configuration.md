@@ -22,7 +22,7 @@ Use the exact lowercase values. The launching process selects the environment be
 3. [Runtime loading](../../webApi/src/infrastructure/config/environment.config.ts) resolves `webApi/.env.backend` from the source or compiled configuration module. [Frontend loading](../../webClient/config/load-public-config.ts) resolves `webClient/.env.frontend` relative to the loader module. The expected container paths are `/app/webApi/.env.backend` and `/app/webClient/.env.frontend`.
 4. Both loaders accept files only in Local. They use Node's `util.parseEnv` without variable expansion. Process values win, including blanks. Conflicting file identities fail. An absent file is allowed if the process supplies all required values. Read or parse failures stop initialization. Use a Node version with `parseEnv` for file loading. Vite's automatic dotenv loading is disabled.
 
-Keep secrets outside browser inputs, source control, build contexts and logs. Git ignore rules do not restrict bind mounts or Docker image copies. Review build context exclusions before building with Local files present. Never put Migration credentials anywhere the Runtime process can read.
+Keep secrets outside browser inputs, source control, build contexts and logs. Both Compose builds use the [root Docker allowlist](../../.dockerignore). Review it when adding source formats, assets or build configuration. These rules do not restrict runtime bind mounts. Never put Migration credentials anywhere the Runtime process can read.
 
 | Consumer | Required Compose inputs and ownership |
 | --- | --- |
