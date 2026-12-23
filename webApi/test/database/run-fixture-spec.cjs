@@ -1,6 +1,7 @@
 const { resolve } = require('node:path');
 
 const approvedSpecs = new Set([
+    'test/database/fixture-mail-proof.spec.ts',
     'test/database/fixture-transport.spec.ts',
     'test/database/live-target.spec.ts',
     'test/database/migration-transition.live-spec.ts',
