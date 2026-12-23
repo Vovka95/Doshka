@@ -22,7 +22,7 @@ Use the exact lowercase values. The launching process selects the environment be
 3. [Runtime loading](../../webApi/src/infrastructure/config/environment.config.ts) resolves `webApi/.env.backend` from the source or compiled configuration module. [Frontend loading](../../webClient/config/load-public-config.ts) resolves `webClient/.env.frontend` relative to the loader module. The expected container paths are `/app/webApi/.env.backend` and `/app/webClient/.env.frontend`.
 4. Both loaders accept files only in Local. They use Node's `util.parseEnv` without variable expansion. Process values win, including blanks. Conflicting file identities fail. An absent file is allowed if the process supplies all required values. Read or parse failures stop initialization. Use a Node version with `parseEnv` for file loading. Vite's automatic dotenv loading is disabled.
 
-Keep secrets outside browser inputs, source control, build contexts and logs. Both Compose builds use the [root Docker allowlist](../../.dockerignore). Review it when adding source formats, assets or build configuration. These rules do not restrict runtime bind mounts. Never put Migration credentials anywhere the Runtime process can read.
+Keep secrets outside browser inputs, source control, build contexts and logs. Never put Migration credentials anywhere the Runtime process can read.
 
 | Consumer | Required Compose inputs and ownership |
 | --- | --- |
@@ -97,6 +97,22 @@ Obtain authorization to start the services and write synthetic auth records. Bef
 
 **Outstanding at container level.** Normal Compose shutdown, mailbox removal during that shutdown, and capture after restarting the same container still require this smoke run. Record any missing prerequisite before attempting the run.
 
+## Container build inputs
+
+Both application services in [Compose](../../infrastructure/docker-compose.yml) build the `development` target from the repository root. This keeps npm workspace installs on the shared lockfile. Each Dockerfile has its own [API](../../infrastructure/docker/webApi.Dockerfile.dockerignore) or [Frontend](../../infrastructure/docker/webClient.Dockerfile.dockerignore) allowlist. Docker uses the matching file in place of the [root fallback](../../.dockerignore). Review the relevant Dockerfile, its allowlist, the fallback and the boundary test together when adding a source format, asset or build setting.
+
+Allow only the manifests, build configuration, sources and assets the image needs. Keep local dotenv files, registry credentials, pgpass files, private keys, credential directories and generated trees outside the context. Keep approved public Frontend build settings separate from server and Migration credentials. The development images require no build secrets. If a future approved build needs credentials, use a BuildKit secret mount scoped to the consuming instruction and keep its contents out of outputs, layers, caches and logs. Build arguments, image environment variables and copied files are unsuitable for secrets.
+
+Compose interpolation and development bind mounts are runtime inputs. Docker ignore rules do not filter those mounts. Keep host files available through the mounts limited to the configuration each service is meant to read. The tracked pgAdmin credential-file path requires owner-side classification. Its exclusion from a build does not establish the status of its contents or earlier artifacts.
+
+Run the boundary test with Node, Docker BuildKit, Compose and `tar` on a confirmed local Docker daemon. Set `CONTAINER_BUILD_DOCKER_SOCKET` to the local Unix socket. If Docker CLI plugins are installed outside the system plugin paths, set `CONTAINER_BUILD_CLI_PLUGINS` to their directory. Use an authorized environment for the public image and npm downloads.
+
+```sh
+node --test infrastructure/test/container-build-boundaries.test.cjs
+```
+
+The test stages application inputs under a temporary directory, adds synthetic credential files and resolves Compose with synthetic settings. It verifies both effective allowlists and the root fallback through BuildKit. It checks plain build output on stdout and stderr for the synthetic credential marker, including when Docker exits with an error. The test builds both application images without cache and inspects their configuration and saved layers before replacing them. It then rebuilds each service with cache enabled, confirms reuse of each dependency install step and inspects each resulting image. It starts only short-lived, network-disabled file-check containers. It does not run Compose startup, migrations or data services. Build artifacts use unique local image tags, printed by the test. Set `CONTAINER_BUILD_PROBE_ONLY=1` to check contexts without building the application images.
+
 ## Verify Test email
 
 Use `APP_ENV=test`, `NODE_ENV=test`, and `MAIL_MODE=fake` for a Test runtime with independently approved disposable targets. A Nest test can resolve the internal `EMAIL_TRANSPORT` token from its fake module instance. Call `inspect()` to read captured messages, `failNextSend()` for a single failed delivery, and `reset()` to clear the mailbox and any queued failure. Successful fake deliveries are numbered sequentially within each mailbox. Use a fresh module instance per isolated test where possible. Test can also use `MAIL_MODE=capture` with a synthetic sender and a private temporary filesystem.
@@ -128,3 +144,15 @@ VITE_APP_ENV=test VITE_API_URL=https://api.doshka.invalid npm run web:build
 ~~~
 
 These checks use synthetic settings, a temporary mailbox, and mocks. Live provider delivery, TLS, resource identity, and container readiness require separate evidence. Keep the full HTTP suite out of routine verification until it has validated application registration, an isolated disposable HTTP Test harness, and explicit authorization to run. See the [HTTP suite evidence and Test isolation requirements](../testing/test-infrastructure-and-ci.md#repository-evidence).
+
+### Verify frontend artifact contents
+
+From the repository root, use the installed workspace dependencies to run the local artifact check.
+
+~~~sh
+node --test webClient/test/artifact-boundary.test.cjs
+~~~
+
+The test stages tracked Frontend inputs in a temporary directory, runs the configuration suite, and builds with the synthetic Test origin. It checks the complete output for synthetic server and dotenv values, checks built JavaScript for the approved API origin, and confirms that an unexpected `VITE_` setting fails before a new output directory is published. A test-only browser module makes Vite's environment object observable in the emitted code. The test uses a fresh child environment and removes its temporary inputs and artifacts afterward.
+
+For a development image smoke check, use a locally verified Frontend image from the [container build test](#container-build-inputs). Run its development command with an isolated container network, no published ports or host mounts, and only `VITE_APP_ENV=local`, `VITE_API_URL=http://localhost:4000`, and `FRONTEND_PORT=5173` as application inputs. From inside the container, request `http://127.0.0.1:5173/` and its entry module. Expect the HTML mount point and a successful JavaScript response. The check requires no Backend, database or migration process.
