@@ -11,7 +11,7 @@
     "scripts": {
         "docker:build": "docker compose -f infrastructure/docker-compose.yml build",
         "docker:build:no-cache": "docker compose -f infrastructure/docker-compose.yml build --no-cache",
-        "docker:dev": "docker compose -f infrastructure/docker-compose.yml up -d && npm run docker:migration:run",
+        "docker:dev": "docker compose -f infrastructure/docker-compose.yml up -d",
         "docker:stop": "docker compose -f infrastructure/docker-compose.yml down",
         "docker:stop:volumes": "docker compose -f infrastructure/docker-compose.yml down -v",
         "docker:reset": "npm run docker:stop:volumes && npm run docker:build:no-cache && npm run docker:dev",
@@ -21,8 +21,7 @@
         "docker:webClient": "docker compose -f infrastructure/docker-compose.yml exec doshka_web_client sh",
         "docker:db": "docker compose -f infrastructure/docker-compose.yml exec doshka_db psql -U $DATABASE_USERNAME -d $DATABASE_NAME",
         "docker:pgAdmin": "open http://localhost:$PGADMIN_PORT",
-        "docker:migration:run": "docker compose -f infrastructure/docker-compose.yml exec doshka_web_api npm run migration:run -w webApi",
-        "docker:migration:generate": "docker compose -f infrastructure/docker-compose.yml exec doshka_web_api npm run migration:generate -w webApi",
+        "docker:migration:run": "docker compose -f infrastructure/docker-compose.yml -f infrastructure/docker-compose.migration.yml run --rm --no-deps --build migration",
         "web:ci": "npm ci --include=dev -w webClient",
         "web:i": "npm install -w webClient",
         "web:dev": "npm run dev -w webClient -- --host",

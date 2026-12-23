@@ -59,7 +59,7 @@ Use fake adapters and non-production services by default to avoid real deliverie
 
 ### ASO-011 — Command execution safety
 
-Trace unfamiliar scripts through nested calls, working directory, environment and write targets. Reject unsafe commands and unverified external scripts. The [command inventory](../../AGENTS.md) highlights automatic edits, migration-running startup and destructive reset.
+Trace unfamiliar scripts through nested calls, working directory, environment and write targets. Reject unsafe commands and unverified external scripts. The [command inventory](../../AGENTS.md) highlights automatic edits, explicit migration execution and destructive reset.
 
 ### ASO-012 — Quality gate integrity
 
