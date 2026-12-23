@@ -88,7 +88,7 @@ Recheck instructions, branch, commits, working changes, evidence and current aut
 ### 10. Draft a PR description
 
 ~~~text
-Using [task, supplied diff and evidence], draft a [development/release] PR description. Return text only. Perform no Git or GitHub operations.
+Using [task, supplied diff and evidence], draft a [development/release] PR description following CRD-009 and the Pull Request description template below. Return text only. Perform no Git or GitHub operations.
 ~~~
 
 ## Reusable formats
@@ -194,14 +194,27 @@ Prior findings, corrections to reassess, blockers and open decisions:
 
 ### Pull Request description
 
+Follow [CRD-009](code-review-and-release.md#crd-009--pull-request-description) for required evidence and when to omit optional sections.
+
 ~~~markdown
-## [Task ID or release references] — [summary]
-- Scope and exclusions:
-- Important decisions:
-- Verification results, manual checks and relevant visuals:
-- Skipped checks, failures and impact:
-- Migration impact and recovery:
-- Residual risks and follow-up:
-- For development PRs: dev baseline, reviewed revision, cumulative checks, independent review, findings, resolutions, reassessment and permitted deferrals
-- For releases: candidate, extended checks, approval status and smoke plan
+## Summary
+
+[Task or release reference, outcome and material impact.]
+
+## Changes
+
+- [Meaningful change.]
+
+## Verification
+
+- [Actual check results and independent review outcome.]
+- [Unverified behavior, failed or skipped checks and impact, if applicable.]
+
+## Known limitations
+
+- [Material limitation or residual risk.]
+
+## Related documentation
+
+- [Relevant document](URL)
 ~~~

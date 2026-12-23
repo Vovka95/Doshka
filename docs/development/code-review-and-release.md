@@ -63,7 +63,15 @@ The [PR workflow](../../.github/workflows/pr-checks.yml) installs dependencies, 
 
 ### CRD-009 — Pull Request Description
 
-Use the [PR template](agent-prompt-templates.md) to connect the task, summary, scope, decisions and verification results. Include relevant visual evidence, migration impact and residual risks. For development PRs include cumulative verification and independent review evidence, the reviewed revision, findings and their disposition. Redact sensitive data. Explain omissions so reviewers can assess readiness.
+Use the [PR template](agent-prompt-templates.md#pull-request-description) for development and release PRs. Scale detail to complexity and risk without a fixed line count. Redact sensitive data. Use these sections in order, omitting the last two individually when inapplicable.
+
+1. **Summary** — Identify the task or release and explain what the PR delivers, why it matters and its material impact.
+2. **Changes** — Group meaningful changes by outcome. Mention scope boundaries or decisions only when they affect the result.
+3. **Verification** — Summarize actual automated and manual results, relevant visual evidence and independent review outcomes. Distinguish verified behavior from gaps under [CRD-008](#crd-008--incomplete-verification). For development PRs, include the dev baseline, reviewed revision, cumulative results, findings and their disposition, including reassessment and permitted deferrals where applicable. For releases, identify the candidate, extended check results, approval status and smoke checks, distinguishing planned checks from completed ones.
+4. **Known limitations** — State material residual risks and constraints, including security, compatibility, migration, recovery and operational impact.
+5. **Related documentation** — Link to relevant requirements, decisions or operational guidance.
+
+Exclude owner instructions, action items, merge readiness checklists and reminders to complete mandatory GitHub checks. Do not repeat implementation walkthroughs, review handoffs, commit history or detailed architectural decisions.
 
 ### CRD-010 — Git Ownership
 
