@@ -61,7 +61,7 @@ jobs:
             - name: Build
               run: npm run api:build
 
-            - name: Test configuration boundaries
+            - name: Test configuration and email boundaries
               run: >-
                   npm run test -w webApi -- --runInBand --runTestsByPath
                   src/infrastructure/config/environment.config.spec.ts
@@ -71,3 +71,5 @@ jobs:
                   src/infrastructure/config/startup.spec.ts
                   src/infrastructure/config/typeorm-data-source.spec.ts
                   src/features/auth/utils/auth-config.spec.ts
+                  src/infrastructure/email/email.module.spec.ts
+                  src/features/auth/auth-email.spec.ts

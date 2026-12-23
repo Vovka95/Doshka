@@ -1,8 +1,8 @@
 import type { TypeOrmModuleOptions } from '@nestjs/typeorm';
-import type { StartupConfig } from './runtime.config';
+import type { RuntimeConfig } from './runtime.config';
 
 export function typeormConfig(
-    database: StartupConfig['database'],
+    database: RuntimeConfig['database'],
 ): TypeOrmModuleOptions {
     return { ...database, autoLoadEntities: true };
 }

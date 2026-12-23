@@ -6,7 +6,7 @@ import {
     AUTH_CONFIG,
     DATABASE_CONFIG,
 } from './application-config.module';
-import { type RuntimePolicy, type StartupConfig } from './runtime.config';
+import { type RuntimePolicy, type RuntimeConfig } from './runtime.config';
 import { startApplication, startRuntime } from './startup';
 import { typeormConfig } from './typeorm.config';
 import { configurationDiagnostic } from './config-error';
@@ -63,8 +63,13 @@ test('invalid inputs never reach the application import and initialization callb
     const initialize = jest.fn().mockResolvedValue(undefined);
     const read = jest.fn(() => '');
     await expect(
-        startRuntime(local, initialize, undefined, read),
-    ).rejects.toThrow('adapter unavailable');
+        startRuntime(
+            { ...local, MAIL_MODE: 'resend' },
+            initialize,
+            undefined,
+            read,
+        ),
+    ).rejects.toThrow('MAIL_MODE');
     await expect(startRuntime(input, initialize)).rejects.toThrow('policy');
     for (const [key, value] of [
         ['MIGRATION_DATABASE_URL', 'forbidden'],
@@ -88,7 +93,7 @@ test('invalid inputs never reach the application import and initialization callb
     };
     await expect(
         startRuntime(
-            isolated,
+            { ...isolated, RESEND_API_KEY: '' },
             initialize,
             {
                 database: { ...policy.database, environment: 'test' },
@@ -100,7 +105,7 @@ test('invalid inputs never reach the application import and initialization callb
             },
             read,
         ),
-    ).rejects.toThrow('adapter unavailable');
+    ).rejects.toThrow('RESEND_API_KEY');
     expect(read).toHaveBeenCalledTimes(1);
     expect(initialize).not.toHaveBeenCalled();
     expect(Resend).not.toHaveBeenCalled();
@@ -134,18 +139,18 @@ test('sanitized file failure precedes initialization', async () => {
 });
 
 test('validated snapshot supplies only structured database options and authorized mail', async () => {
-    const initialize = jest.fn(async (config: StartupConfig) => {
+    const initialize = jest.fn(async (config: RuntimeConfig) => {
         expect(config.port).toBe(8000);
         expect(config.frontend).toBe(input.FRONTEND_ORIGIN);
         const module = await Test.createTestingModule({
             imports: [ApplicationConfigModule.register(config), EmailModule],
         }).compile();
         try {
-            expect(module.get<StartupConfig['auth']>(AUTH_CONFIG)).toBe(
+            expect(module.get<RuntimeConfig['auth']>(AUTH_CONFIG)).toBe(
                 config.auth,
             );
             const options = typeormConfig(
-                module.get<StartupConfig['database']>(DATABASE_CONFIG),
+                module.get<RuntimeConfig['database']>(DATABASE_CONFIG),
             );
             expect(options).toEqual({
                 ...config.database,

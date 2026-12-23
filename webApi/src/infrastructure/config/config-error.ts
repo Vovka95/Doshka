@@ -26,7 +26,7 @@ type FailureReason =
     | 'incompatible mail mode'
     | 'invalid sender'
     | 'invalid provider credential'
-    | 'selected adapter unavailable'
+    | 'unsupported mail adapter'
     | 'expected true or false'
     | 'expected a decimal port from 1 to 65535';
 
