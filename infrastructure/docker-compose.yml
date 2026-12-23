@@ -5,13 +5,12 @@ services:
             context: ../
             dockerfile: ./infrastructure/docker/webClient.Dockerfile
             target: development
-        env_file:
-            - .env
-            - ../webClient/.env.frontend
         ports:
-            - "${FRONTEND_PORT}:${FRONTEND_PORT}"
+            - "${FRONTEND_PORT:?required}:${FRONTEND_PORT:?required}"
         environment:
-            VITE_API_URL: http://localhost:${PORT}
+            VITE_APP_ENV: local
+            FRONTEND_PORT: "${FRONTEND_PORT:?required}"
+            VITE_API_URL: http://localhost:${PORT:?required}
         working_dir: /app
         volumes:
             - ../webClient:/app/webClient
@@ -24,15 +23,12 @@ services:
             context: ../
             dockerfile: ./infrastructure/docker/webApi.Dockerfile
             target: development
-        env_file:
-            - .env
-            - ../webApi/.env.backend
         ports:
-            - "${PORT}:${PORT}"
+            - "${PORT:?required}:${PORT:?required}"
         environment:
-            DATABASE_URL: ${DATABASE_URL}
-            DATABASE_SSL: ${DATABASE_SSL}
-            DATABASE_SYNCHRONIZE: ${DATABASE_SYNCHRONIZE}
+            APP_ENV: local
+            NODE_ENV: development
+            PORT: "${PORT:?required}"
         working_dir: /app
         volumes:
             - ../webApi:/app/webApi
@@ -44,19 +40,17 @@ services:
         image: postgres:16
         container_name: doshka_db
         restart: always
-        env_file:
-            - .env
         environment:
-            POSTGRES_DB: ${DATABASE_NAME}
-            POSTGRES_USER: ${DATABASE_USERNAME}
-            POSTGRES_PASSWORD: ${DATABASE_PASSWORD}
+            POSTGRES_DB: ${DATABASE_NAME:?required}
+            POSTGRES_USER: ${DATABASE_USERNAME:?required}
+            POSTGRES_PASSWORD: ${DATABASE_PASSWORD:?required}
         healthcheck:
             test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
             interval: 5s
             timeout: 5s
             retries: 10
         ports:
-            - "${DATABASE_PORT}:5432"
+            - "${DATABASE_PORT:?required}:5432"
         volumes:
             - db_data:/var/lib/postgresql/data
 
@@ -64,15 +58,13 @@ services:
         image: dpage/pgadmin4
         container_name: doshka_pgadmin
         restart: always
-        env_file:
-            - .env
         environment:
-            PGADMIN_DEFAULT_EMAIL: ${PGADMIN_EMAIL}
-            PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_PASSWORD}
+            PGADMIN_DEFAULT_EMAIL: ${PGADMIN_EMAIL:?required}
+            PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_PASSWORD:?required}
             PGADMIN_CONFIG_SERVER_MODE: "False"
             PGADMIN_CONFIG_MASTER_PASSWORD_REQUIRED: "False"
         ports:
-            - "${PGADMIN_PORT}:80"
+            - "${PGADMIN_PORT:?required}:80"
         volumes:
             - pgadmin_data:/var/lib/pgadmin
             - ./pgadmin/servers.json:/pgadmin4/servers.json:ro

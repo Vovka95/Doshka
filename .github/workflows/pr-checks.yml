@@ -28,11 +28,14 @@ jobs:
             - name: Lint
               run: npm run web:lint
 
-            - name: Build
-              run: npm run web:build
+            - name: Test public configuration
+              run: npm run test:config -w webClient
 
-            # - name: Test
-            #   run: npm test -- --runInBand
+            - name: Build
+              env:
+                  VITE_APP_ENV: test
+                  VITE_API_URL: https://api.doshka.invalid
+              run: npm run web:build
 
     webapi:
         name: WebApi - lint, build, test
@@ -58,5 +61,13 @@ jobs:
             - name: Build
               run: npm run api:build
 
-            # - name: Test
-            #   run: npm run api:test -- --runInBand
+            - name: Test configuration boundaries
+              run: >-
+                  npm run test -w webApi -- --runInBand --runTestsByPath
+                  src/infrastructure/config/environment.config.spec.ts
+                  src/infrastructure/config/database.config.spec.ts
+                  src/infrastructure/config/runtime.config.spec.ts
+                  src/infrastructure/config/migration.config.spec.ts
+                  src/infrastructure/config/startup.spec.ts
+                  src/infrastructure/config/typeorm-data-source.spec.ts
+                  src/features/auth/utils/auth-config.spec.ts
