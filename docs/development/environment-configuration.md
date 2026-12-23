@@ -1,0 +1,102 @@
+# Environment configuration
+
+[Local setup](../../README.md#local-development) · [Infrastructure policy](../architecture/infrastructure-architecture.md) · [Operational boundaries](../ai/operational-boundaries.md)
+
+**Current availability.** Local frontend development and synthetic configuration tests can run independently. A correctly configured Local API stops at `MAIL_MODE` before database initialization because capture is unavailable. Production remains suspended under DSH-37. Configuration validation grants no authority to connect, migrate or deploy.
+
+## Select the environment
+
+| Required input | Local | Test | Production |
+| --- | --- | --- | --- |
+| API and Migration `APP_ENV` | `local` | `test` | `production` |
+| API and Migration `NODE_ENV` | `development` | `test` | `production` |
+| Browser `VITE_APP_ENV` | `local` | `test` | `production` |
+| API `MAIL_MODE` | `capture` | `fake` or isolated `capture` | `resend` |
+
+Use the exact lowercase values. The launching process selects the environment before any application file is read. Missing or contradictory identities fail. Vite optimization mode does not establish deployment identity.
+
+## Local sources and precedence
+
+1. The root Docker scripts select [infrastructure/docker-compose.yml](../../infrastructure/docker-compose.yml). Use [infrastructure/.env.example](../../infrastructure/.env.example) as the template for `infrastructure/.env`. Compose uses it for interpolation. Shell values can override the file. Check the working directory and any alternative Compose inputs without printing resolved settings.
+2. Compose explicitly maps each service's inputs. It does not inject a shared `env_file`. Existing bind mounts expose `webApi` at `/app/webApi` and `webClient` at `/app/webClient`.
+3. [Runtime loading](../../webApi/src/infrastructure/config/environment.config.ts) resolves `webApi/.env.backend` from the source or compiled configuration module. [Frontend loading](../../webClient/config/load-public-config.ts) resolves `webClient/.env.frontend` relative to the loader module. The expected container paths are `/app/webApi/.env.backend` and `/app/webClient/.env.frontend`.
+4. Both loaders accept files only in Local. They use Node's `util.parseEnv` without variable expansion. Process values win, including blanks. Conflicting file identities fail. An absent file is allowed if the process supplies all required values. Read or parse failures stop initialization. Use a Node version with `parseEnv` for file loading. Vite's automatic dotenv loading is disabled.
+
+Keep secrets outside browser inputs, source control, build contexts and logs. Git ignore rules do not restrict bind mounts or Docker image copies. Review build context exclusions before building with Local files present. Never put Migration credentials anywhere the Runtime process can read.
+
+| Consumer | Required Compose inputs and ownership |
+| --- | --- |
+| Frontend | `FRONTEND_PORT=5173`, `PORT=4000`. Compose selects Local and constructs `VITE_API_URL` from the API port. The [frontend file](../../webClient/.env.frontend.example) is optional. |
+| API | Compose sets Local, development and `PORT`. Supply the remaining Runtime inputs in [webApi/.env.backend](../../webApi/.env.backend.example). Remove obsolete database connection overrides from infrastructure configuration. |
+| PostgreSQL | `DATABASE_NAME=doshka_local`, `DATABASE_USERNAME`, `DATABASE_PASSWORD` map to image initialization settings. `DATABASE_PORT` publishes internal port 5432. Initialization credentials do not establish Runtime or Migration privileges. |
+| pgAdmin | `PGADMIN_EMAIL`, `PGADMIN_PASSWORD` and `PGADMIN_PORT` are required while this service is configured. Use separate Local administration credentials. |
+
+Replace all angle-bracket placeholders. Choose distinct available host ports in 1–65535. Compose requires nonempty interpolation values. Application validators enforce the fixed browser and listener bindings. Changing initialization inputs does not provision roles in an existing persistent database.
+
+## Trusted policies
+
+Candidate settings describe the requested target. Independently reviewed policies authorize it. Never build a policy by parsing the candidate URL or copying environment labels.
+
+- **Local** uses reviewed [database](../../webApi/src/infrastructure/config/policies/local-database.policy.ts), [browser](../../webApi/src/infrastructure/config/policies/local-origin.policy.ts) and [frontend API](../../webClient/config/origin.policy.ts) policies.
+- **Test** requires independently provisioned disposable resource descriptors, including the connection purpose, database endpoint, role, transport, exact origins and reserved Production domain. Test rejects Local targets and the reserved browser domain and its subdomains. The non-routable build fixture below authorizes only its exact synthetic API origin.
+- **Production** requires protected deployment metadata. The owner-supplied baseline is `https://doshka.app` for the frontend and `https://api.doshka.app` for the API. These are unverified deployment expectations. No WWW alias or Preview is approved.
+
+Runtime and Migration entry points currently have no external policy distributor. Missing Test or Production policies block initialization. Vite provides Local policy and a Test build fixture only. Supplying a Production label or URL cannot enable a Production build.
+
+## Database connections
+
+| Process | Required sensitive input | Local role | Forbidden credential |
+| --- | --- | --- | --- |
+| [Runtime](../../webApi/src/infrastructure/config/runtime.config.ts) | `DATABASE_URL` | `doshka_runtime` | `MIGRATION_DATABASE_URL` |
+| [Migration](../../webApi/src/infrastructure/config/migration.config.ts) | `MIGRATION_DATABASE_URL` | `doshka_migration` | `DATABASE_URL` |
+
+The [Migration example](../../webApi/.env.migration.example) is a reference only. Supply dedicated process bindings outside mounted workspaces. No file loads automatically. Exclude Runtime signing keys, mail settings and frontend origins.
+
+Both processes require a complete `postgres` or `postgresql` URL with explicit user, password, host, port and database. Encode special characters. Local requires `database:5432` and `doshka_local`. No published host port or administration role is approved for application connections. These identifiers are conventions. DSH-39 must verify actual identities, privileges and transport.
+
+- `DATABASE_SSL` is required. Use exactly `false` for Local, the trusted boolean for Test and `true` for Production. TLS requires a named host and certificate verification. Remove [driver environment overrides](../../webApi/src/infrastructure/config/database.config.ts), including inherited PostgreSQL connection settings. Never disable TLS verification.
+- Omit `DATABASE_SYNCHRONIZE` or set it to exactly `false`. Both consumers disable synchronization unconditionally.
+- Omit URL parameters. Only a verified TLS policy explicitly permitting the single parameter `sslmode=require` can accept it. Driver options use structured fields. Mandatory `channel_binding=require` is unsupported and blocks the existing Neon configuration. Do not strip the requirement to bypass validation.
+
+## HTTP, authentication and mail
+
+| Input | Contract |
+| --- | --- |
+| `PORT` | Required decimal integer 1–65535. Local requires 4000. |
+| `FRONTEND_ORIGIN` | Required exact frontend origin for credentialed CORS and email links. Local uses `http://localhost:5173`. Omit `FRONTEND_ORIGIN_WWW`. |
+| `VITE_API_URL` | Required public API origin. Local uses `http://localhost:4000`. The client appends `/api`. Only this key and `VITE_APP_ENV` are approved public inputs. |
+| `COOKIE_SECURE` | Required literal `true` or `false` matching the trusted policy and frontend scheme. False locally and true in Production. |
+| `COOKIE_DOMAIN` | Omit for host-only cookies. Only Production may specify a domain matching both the policy's approved cookie scope and API host. |
+| `JWT_SECRET`, `JWT_REFRESH_SECRET` | Required distinct, independently generated signing secrets with at least 32 bytes each. Never reuse signing material across environments. |
+| `JWT_EXPIRES_IN` | Required. Use `15m` or `900s`. |
+| `JWT_REFRESH_EXPIRES_IN` | Required. Use `24h`, `1d`, `1440m` or `86400s`. This transitional lifetime also sets initial stored expiry and cookie age. It does not enforce inactivity. |
+| `EMAIL_FROM` | Required sender address except in fake mode. Use a synthetic `.invalid` address outside Production when supplied. |
+| `RESEND_API_KEY` | Required only for Production delivery. Forbidden in Local and Test, even if empty. Omit `RESEND_BASE_URL` and `RESEND_USER_AGENT` everywhere. |
+
+Use canonical HTTP or HTTPS origins without credentials, paths, trailing slashes, queries, fragments or wildcards. Production requires HTTPS. Browser security verification remains with A04-08.
+
+## Troubleshooting startup
+
+- **Missing or incompatible setting** — Check the named input and its source. Do not print configuration objects or connection strings.
+- **Selected adapter unavailable** — DSH-43 supplies capture and fake delivery. Never substitute live mail. API startup stops before loading the provider graph.
+- **Migration cannot start** — The legacy `docker:dev` command chains a migration inside Runtime. DSH-41 owns separate execution and DSH-42 owns safe Local commands. Do not inject Migration authority, enable synchronization or reset volumes to make startup pass.
+- **Frontend loads but API requests fail** — Frontend readiness does not establish API readiness. Keep the approved origin and investigate the API failure.
+
+## Focused verification
+
+Use installed dependencies and a clean synthetic environment without developer credentials. From the repository root, the [PR checks](../../.github/workflows/pr-checks.yml) run these focused suites and build the frontend with an isolated public fixture.
+
+~~~sh
+npm run test:config -w webClient
+npm run test -w webApi -- --runInBand --runTestsByPath \
+  src/infrastructure/config/environment.config.spec.ts \
+  src/infrastructure/config/database.config.spec.ts \
+  src/infrastructure/config/runtime.config.spec.ts \
+  src/infrastructure/config/migration.config.spec.ts \
+  src/infrastructure/config/startup.spec.ts \
+  src/infrastructure/config/typeorm-data-source.spec.ts \
+  src/features/auth/utils/auth-config.spec.ts
+VITE_APP_ENV=test VITE_API_URL=https://api.doshka.invalid npm run web:build
+~~~
+
+These checks use synthetic settings and mocks. They cannot establish live TLS, delivery, resource identity or container readiness. Keep the full HTTP suite disabled pending isolated Test infrastructure and explicit authorization under A02-01 and A02-02.

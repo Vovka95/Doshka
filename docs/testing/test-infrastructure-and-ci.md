@@ -2,16 +2,16 @@
 
 [Testing guide](README.md) · [Infrastructure architecture](../architecture/infrastructure-architecture.md) · [Quality gates](../engineering/code-quality-and-tooling.md)
 
-## Repository evidence at Phase 5.5
+## Repository evidence
 
 Static inspection establishes declared commands and files only. No runtime results or hosted enforcement are implied.
 
 | Evidence | Observed scope and gaps |
 |---|---|
-| [Root scripts](../../package.json) and [Frontend scripts](../../webClient/package.json) | Workspace lint and build commands exist. No root test orchestration, Frontend test script, tracked browser suite or Frontend specs found. |
-| [Backend manifest](../../webApi/package.json) and [HTTP Jest configuration](../../webApi/test/jest-e2e.json) | Jest with ts-jest, NestJS Testing and Supertest declared. The [controller spec](../../webApi/src/app.controller.spec.ts) and [HTTP spec](../../webApi/test/app.e2e-spec.ts) expect Hello World! The latter imports AppModule. Neither establishes database isolation or business coverage. |
+| [Root scripts](../../package.json) and [Frontend scripts](../../webClient/package.json) | Workspace lint and build commands exist. Frontend `test:config` uses TypeScript and the Node test runner. No unified test command or tracked browser suite was found. |
+| [Backend manifest](../../webApi/package.json) and [HTTP Jest configuration](../../webApi/test/jest-e2e.json) | Jest with ts-jest, NestJS Testing and Supertest declared. The [controller spec](../../webApi/src/app.controller.spec.ts) and [HTTP spec](../../webApi/test/app.e2e-spec.ts) expect Hello World! The HTTP spec imports bare AppModule without validated registration or disposable infrastructure. Keep it out of routine verification. Focused Jest tests cover configuration and consumer wiring with synthetic inputs and mocked infrastructure. |
 | [Compose](../../infrastructure/docker-compose.yml) | Development PostgreSQL uses persistent db_data. No dedicated disposable test stack identified. Local reset commands are unsafe for test cleanup. |
-| [PR workflow](../../.github/workflows/pr-checks.yml) | PRs into dev and main run workspace installs, lint and builds. Both test steps are commented out. Root api:test is absent. API lint uses auto-fix. Dedicated formatting, type, architecture, security, extended and release verification are not demonstrated. |
+| [PR workflow](../../.github/workflows/pr-checks.yml) | PRs into dev and main run workspace installs, lint and builds. Both jobs run [focused configuration tests](../development/environment-configuration.md#focused-verification). Only the frontend build receives the synthetic public Test bindings. Root api:test is absent. API lint uses auto-fix. Dedicated formatting, type, architecture, security, extended and release verification are not demonstrated. |
 
 ## Approved environment requirements
 
