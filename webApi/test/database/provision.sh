@@ -45,7 +45,23 @@ fi
 
 if [ "$mode" = start ]; then
     [ ! -e "$PGDATA/PG_VERSION" ] || fail 'The PostgreSQL fixture requires a fresh cluster.'
-    exec docker-entrypoint.sh postgres -c "cluster_name=$POSTGRES_DB"
+    set -- postgres -c "cluster_name=$POSTGRES_DB"
+    case "${DB_FIXTURE_SERVER_TLS-0}" in
+        0) set -- "$@" -c ssl=off ;;
+        1)
+            tls_dir=/var/lib/postgresql/data/fixture-tls
+            if [ ! -s /db-fixture/tls/server.crt ] || [ ! -s /db-fixture/tls/server.key ]; then
+                fail 'The TLS fixture requires a server certificate and key.'
+            fi
+            install -d -m 0700 -o postgres -g postgres "$tls_dir"
+            install -m 0600 -o postgres -g postgres /db-fixture/tls/server.crt "$tls_dir/server.crt"
+            install -m 0600 -o postgres -g postgres /db-fixture/tls/server.key "$tls_dir/server.key"
+            set -- "$@" -c ssl=on -c "ssl_cert_file=$tls_dir/server.crt" \
+                -c "ssl_key_file=$tls_dir/server.key" -c hba_file=/db-fixture/pg_hba.tls.conf
+            ;;
+        *) fail 'Invalid PostgreSQL fixture TLS mode.' ;;
+    esac
+    exec docker-entrypoint.sh "$@"
 fi
 
 unset PGHOSTADDR PGSERVICE PGSERVICEFILE PGOPTIONS

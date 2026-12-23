@@ -5,6 +5,7 @@ import type { RuntimeConfig } from 'src/infrastructure/config/runtime.config';
 export function fixturePolicy(
     input: NodeJS.ProcessEnv,
     purpose: DatabasePolicy['purpose'],
+    transport: 'plaintext' | 'tls' = 'plaintext',
 ): DatabasePolicy {
     const {
         DB_FIXTURE_RUN_ID: runId,
@@ -14,7 +15,7 @@ export function fixturePolicy(
         input.APP_ENV !== 'test' ||
         input.NODE_ENV !== 'test' ||
         input.DB_FIXTURE_ENABLE_LIVE !== '1' ||
-        input.DATABASE_SSL !== 'false' ||
+        input.DATABASE_SSL !== (transport === 'tls' ? 'true' : 'false') ||
         !runId ||
         !/^[a-f0-9]{24}$/.test(runId) ||
         !publishedPort ||
@@ -25,6 +26,7 @@ export function fixturePolicy(
             'DB_FIXTURE_ADMIN_PASSWORD',
             'DB_FIXTURE_RUNTIME_PASSWORD',
             'DB_FIXTURE_MIGRATION_PASSWORD',
+            'DB_FIXTURE_TLS_DIRECTORY',
         ].some((key) => input[key] !== undefined)
     ) {
         throw new Error('Expected isolated PostgreSQL fixture bindings.');
@@ -32,11 +34,11 @@ export function fixturePolicy(
     return {
         environment: 'test',
         purpose,
-        host: '127.0.0.1',
+        host: transport === 'tls' ? 'localhost' : '127.0.0.1',
         port: Number(publishedPort),
         database: `doshka_fixture_${runId}`,
         username: `fixture_${purpose}`,
-        tls: false,
+        tls: transport === 'tls',
     };
 }
 

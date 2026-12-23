@@ -120,3 +120,19 @@ test('a psql failure stops provisioning and emits a sanitized diagnostic', (t) =
         'PostgreSQL fixture grants failed. Check the isolated fixture and phase prerequisites.\n',
     );
 });
+
+test('the plaintext startup stays explicit and an unknown TLS mode fails closed', (t) => {
+    const plaintext = provision(t, 'start');
+    assert.equal(plaintext.status, 0);
+    assert.deepEqual(plaintext.args, [
+        'docker-entrypoint.sh',
+        'postgres',
+        '-c',
+        `cluster_name=${database}`,
+        '-c',
+        'ssl=off',
+    ]);
+    const invalid = provision(t, 'start', { DB_FIXTURE_SERVER_TLS: 'true' });
+    assert.equal(invalid.status, 1);
+    assert.deepEqual(invalid.args, []);
+});

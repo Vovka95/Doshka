@@ -21,3 +21,19 @@ After separate operational authorization, verify the running fixture and resolve
 3. With transition authorization, invoke `/bin/sh /db-fixture/provision.sh transition` in the verified database container. The rehearsal temporarily reproduces shared administrator ownership in one transaction, restores Migration ownership and the explicit Runtime grants, and compares complete synthetic rows and migration history before committing. Repeat the Runtime check to confirm access after the transition.
 
 For offline verification, run `npm run test:database-live -w webApi -- test/database/live-target.spec.ts`. That spec uses synthetic bindings and a stub query.
+
+## Verify transport
+
+Use the base Compose file for a server without TLS. For a TLS server, add `compose.tls.yml` after it and set `DB_FIXTURE_TLS_DIRECTORY` to a private directory outside the repository containing only a synthetic `server.crt` and `server.key`. Use a disposable CA kept outside that directory. The TLS override allows TCP authentication only over TLS. An authorized operator must verify the Docker project, run ID, port, and certificate inputs for each fresh fixture.
+
+In separate client processes, run `npm run test:database-live -w webApi -- test/database/runtime-transport.live-spec.ts` with only `DATABASE_URL`, and the same command with `test/database/migration-transport.live-spec.ts` and only `MIGRATION_DATABASE_URL`. Keep the usual fixture identity inputs and live opt-in. Supply the corresponding role in the URL, use the port published by that run, and leave fixture provisioning credentials and TLS directory bindings unset in both clients. These probes need the initialized roles and fixture marker. They apply no migrations.
+
+| `DB_FIXTURE_TRANSPORT_CASE` | Server                                                                                  | Client                                                                                                  |
+| --------------------------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `plaintext`                 | Base fixture                                                                            | `127.0.0.1`, `DATABASE_SSL=false`                                                                       |
+| `trusted`                   | TLS fixture with a leaf signed by the disposable CA and SAN `DNS:localhost`             | `localhost`, `DATABASE_SSL=true`, launch Node with `NODE_EXTRA_CA_CERTS` pointing to the CA certificate |
+| `untrusted-issuer`          | Same valid TLS fixture, serving the leaf only                                           | Same TLS inputs with `NODE_EXTRA_CA_CERTS` unset and the disposable CA absent from ambient trust        |
+| `wrong-hostname`            | Fresh TLS fixture with a leaf signed by the same CA and SAN `DNS:wrong.example.invalid` | Same client bindings as the trusted case, updated for the new run                                       |
+| `tls-unavailable`           | Base fixture                                                                            | `localhost`, `DATABASE_SSL=true`                                                                        |
+
+Use only loopback resolution for `localhost`. Successful connections verify the server-side transport and fixture identity. Failed cases require the specific trust, hostname, or TLS-negotiation error. Use `test/database/fixture-transport.spec.ts` with the same test command for offline checks of both entry-point options and the fixture policy.
