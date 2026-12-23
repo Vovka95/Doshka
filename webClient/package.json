@@ -5,6 +5,7 @@
     "type": "module",
     "scripts": {
         "dev": "vite",
+        "test:config": "tsc -p tsconfig.config-tests.json && node --test .tmp/config-tests/test/public-config.test.js",
         "build": "tsc -b && vite build",
         "lint": "eslint .",
         "preview": "vite preview"

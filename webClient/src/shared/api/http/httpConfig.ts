@@ -1,4 +1,4 @@
-import { env } from "@/app/config/env";
+import { env } from "@/shared/config";
 
 export const httpConfig = {
     baseUrl: `${env.apiBaseUrl}/api`,
