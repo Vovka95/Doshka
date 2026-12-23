@@ -144,3 +144,15 @@ VITE_APP_ENV=test VITE_API_URL=https://api.doshka.invalid npm run web:build
 ~~~
 
 These checks use synthetic settings, a temporary mailbox, and mocks. Live provider delivery, TLS, resource identity, and container readiness require separate evidence. Keep the full HTTP suite out of routine verification until it has validated application registration, an isolated disposable HTTP Test harness, and explicit authorization to run. See the [HTTP suite evidence and Test isolation requirements](../testing/test-infrastructure-and-ci.md#repository-evidence).
+
+### Verify frontend artifact contents
+
+From the repository root, use the installed workspace dependencies to run the local artifact check.
+
+~~~sh
+node --test webClient/test/artifact-boundary.test.cjs
+~~~
+
+The test stages tracked Frontend inputs in a temporary directory, runs the configuration suite, and builds with the synthetic Test origin. It checks the complete output for synthetic server and dotenv values, checks built JavaScript for the approved API origin, and confirms that an unexpected `VITE_` setting fails before a new output directory is published. A test-only browser module makes Vite's environment object observable in the emitted code. The test uses a fresh child environment and removes its temporary inputs and artifacts afterward.
+
+For a development image smoke check, use a locally verified Frontend image from the [container build test](#container-build-inputs). Run its development command with an isolated container network, no published ports or host mounts, and only `VITE_APP_ENV=local`, `VITE_API_URL=http://localhost:4000`, and `FRONTEND_PORT=5173` as application inputs. From inside the container, request `http://127.0.0.1:5173/` and its entry module. Expect the HTML mount point and a successful JavaScript response. The check requires no Backend, database or migration process.
