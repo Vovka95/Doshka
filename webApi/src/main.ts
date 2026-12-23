@@ -4,40 +4,44 @@ import { ValidationPipe } from '@nestjs/common';
 import cookieParser from 'cookie-parser';
 
 import { configurationDiagnostic } from './infrastructure/config/config-error';
-import { startRuntime } from './infrastructure/config/startup';
+import { startApplication, startRuntime } from './infrastructure/config/startup';
 
 void startRuntime(process.env, async (config) => {
     // Defer the provider graph and SDK imports until all startup checks pass.
     const { AppModule } = await import('./app.module.js');
-    const app = await NestFactory.create(AppModule.register(config));
+    const app = await NestFactory.create(AppModule.register(config), {
+        // Let setup errors reach the cleanup boundary instead of exiting inside Nest.
+        abortOnError: false,
+    });
 
-    app.use(cookieParser());
-    app.enableCors({ origin: [config.frontend], credentials: true });
+    await startApplication(app, config.port, () => {
+        app.use(cookieParser());
+        app.enableCors({ origin: [config.frontend], credentials: true });
 
-    app.setGlobalPrefix('api');
+        app.setGlobalPrefix('api');
 
-    app.useGlobalPipes(
-        new ValidationPipe({
-            whitelist: true,
-            forbidNonWhitelisted: true,
-            transform: true,
-        }),
-    );
+        app.useGlobalPipes(
+            new ValidationPipe({
+                whitelist: true,
+                forbidNonWhitelisted: true,
+                transform: true,
+            }),
+        );
 
-    const swaggerConfig = new DocumentBuilder()
-        .setTitle('Doshka API')
-        .setDescription(
-            'API documentation for the Doshka project management tool',
-        )
-        .setVersion('1.0.0')
-        .addBearerAuth()
-        .build();
+        const swaggerConfig = new DocumentBuilder()
+            .setTitle('Doshka API')
+            .setDescription(
+                'API documentation for the Doshka project management tool',
+            )
+            .setVersion('1.0.0')
+            .addBearerAuth()
+            .build();
 
-    const document = SwaggerModule.createDocument(app, swaggerConfig);
-    SwaggerModule.setup('api/docs', app, document);
-
-    await app.listen(config.port);
+        const document = SwaggerModule.createDocument(app, swaggerConfig);
+        SwaggerModule.setup('api/docs', app, document);
+    });
 }).catch((error: unknown) => {
     console.error(configurationDiagnostic(error));
-    process.exitCode = 1;
+    // Cleanup has settled. A failed shutdown may still hold open handles.
+    process.exit(1);
 });

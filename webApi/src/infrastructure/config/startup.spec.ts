@@ -7,7 +7,7 @@ import {
     DATABASE_CONFIG,
 } from './application-config.module';
 import { type RuntimePolicy, type StartupConfig } from './runtime.config';
-import { startRuntime } from './startup';
+import { startApplication, startRuntime } from './startup';
 import { typeormConfig } from './typeorm.config';
 import { configurationDiagnostic } from './config-error';
 
@@ -148,4 +148,69 @@ test('validated snapshot supplies only structured database options and authorize
     });
     await startRuntime(input, initialize, policy);
     expect(initialize).toHaveBeenCalledTimes(1);
+});
+
+describe('application startup lifecycle', () => {
+    function application() {
+        return {
+            listen: jest.fn().mockResolvedValue(undefined),
+            close: jest.fn().mockResolvedValue(undefined),
+        };
+    }
+
+    test('configures before listening and leaves a successful app open', async () => {
+        const app = application();
+        const configure = jest.fn(() => {
+            expect(app.listen).not.toHaveBeenCalled();
+        });
+        await startApplication(app, 4000, configure);
+        expect(configure).toHaveBeenCalledTimes(1);
+        expect(app.listen).toHaveBeenCalledWith(4000);
+        expect(app.close).not.toHaveBeenCalled();
+    });
+
+    test('closes once without listening when setup throws', async () => {
+        const app = application();
+        const error = new Error('setup failed');
+        await expect(
+            startApplication(app, 4000, () => {
+                throw error;
+            }),
+        ).rejects.toBe(error);
+        expect(app.listen).not.toHaveBeenCalled();
+        expect(app.close).toHaveBeenCalledTimes(1);
+    });
+
+    test('waits for shutdown after a listener failure', async () => {
+        const app = application();
+        const error = new Error('address in use');
+        app.listen.mockRejectedValue(error);
+        const events: string[] = [];
+        app.close.mockImplementation(async () => {
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            events.push('closed');
+        });
+        const startup = startApplication(app, 4000, jest.fn()).catch(
+            (reason: unknown) => {
+                events.push('rejected');
+                throw reason;
+            },
+        );
+        await expect(startup).rejects.toBe(error);
+        expect(app.close).toHaveBeenCalledTimes(1);
+        expect(events).toEqual(['closed', 'rejected']);
+    });
+
+    test('cleanup failure preserves the original error and safe diagnostic', async () => {
+        const app = application();
+        const error = new Error('private-listener-canary');
+        app.listen.mockRejectedValue(error);
+        app.close.mockRejectedValue(new Error('private-close-canary'));
+        const startup = startApplication(app, 4000, jest.fn());
+        await expect(startup).rejects.toBe(error);
+        await expect(startup.catch(configurationDiagnostic)).resolves.toBe(
+            'Configuration initialization failed',
+        );
+        expect(app.close).toHaveBeenCalledTimes(1);
+    });
 });
