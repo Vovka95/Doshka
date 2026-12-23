@@ -6,6 +6,15 @@ type FailureReason =
     | 'incompatible environment'
     | 'conflicting Local file identity'
     | 'cannot load Local configuration'
+    | 'credential forbidden for this process'
+    | 'database environment overrides forbidden'
+    | 'automatic synchronization forbidden'
+    | 'malformed PostgreSQL connection'
+    | 'trusted database policy missing or incompatible'
+    | 'unapproved database target'
+    | 'database transport policy mismatch'
+    | 'connection parameters forbidden'
+    | 'mandatory channel binding unsupported'
     | 'expected true or false'
     | 'expected a decimal port from 1 to 65535';
 
