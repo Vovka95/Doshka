@@ -96,16 +96,16 @@ Investigate failed checks, resolve relevant failures, and rerun verification. Do
 
 Inspect logs and reproduce the failing step. Compare against the base revision to establish unrelated failures, link evidence and track resolution. Rerun affected checks after fixes and keep integration blocked while required checks fail.
 
-## Phase 4.5 repository observations
+## Repository observations
 
 These observations come from tracked files. Script availability does not establish successful execution.
 
 | Evidence | Current behavior and gaps |
 | --- | --- |
-| [Root scripts](../../package.json), [client](../../webClient/package.json), [API](../../webApi/package.json) | Root scripts include `npm run web:lint`, `npm run api:lint`, `npm run web:build` and `npm run api:build`. API lint uses `--fix` and API format writes files. No complete root check suite or standalone workspace typecheck scripts. API test scripts exist. Client has no test script. |
+| [Root scripts](../../package.json), [client](../../webClient/package.json), [API](../../webApi/package.json) | Root scripts include `npm run web:lint`, `npm run api:lint`, `npm run web:build` and `npm run api:build`. API lint uses `--fix` and API format writes files. No complete root check suite or standalone workspace typecheck scripts. See [test commands and coverage](../testing/test-infrastructure-and-ci.md#repository-evidence) for the client configuration tests and API test suites. |
 | [Client compiler](../../webClient/tsconfig.app.json), [API compiler](../../webApi/tsconfig.json) | Client uses strict checking and builds with `tsc -b` before Vite. API enables strict null checks but disables implicit-any diagnostics and strict bind/call/apply checks. |
 | [Root ESLint](../../eslint.config.js), [API ESLint](../../webApi/eslint.config.mjs), [Prettier](../../.prettierrc) | Root rules include React and browser settings. API has separate type-aware rules and disables explicit-any enforcement. Prettier specifies single quotes, trailing commas and a tab width of four. |
-| [PR workflow](../../.github/workflows/pr-checks.yml) | PRs to `dev` and `main` run workspace clean installs, lint and builds. Test steps are commented out, including a reference to an absent root API test script. No dedicated formatting, typecheck, boundary or security jobs appear here. API auto-fixes can mask changes in CI. |
+| [PR workflow](../../.github/workflows/pr-checks.yml) | PRs to `dev` and `main` run workspace clean installs, lint, builds, frontend configuration tests and focused Backend configuration and email tests. See [Test infrastructure and CI](../testing/test-infrastructure-and-ci.md#repository-evidence) for coverage gaps. API auto-fixes can mask changes in CI. |
 | [Lockfile](../../package-lock.json) and repository settings | npm lockfile is tracked. Hosted branch protection, required checks, security services and locally installed hooks remain unverified. Workflow triggers alone cannot identify the protected primary branch. |
 
 ## Open implementation choices
