@@ -22,7 +22,7 @@ Use the exact lowercase values. The launching process selects the environment be
 3. [Runtime loading](../../webApi/src/infrastructure/config/environment.config.ts) resolves `webApi/.env.backend` from the source or compiled configuration module. [Frontend loading](../../webClient/config/load-public-config.ts) resolves `webClient/.env.frontend` relative to the loader module. The expected container paths are `/app/webApi/.env.backend` and `/app/webClient/.env.frontend`.
 4. Both loaders accept files only in Local. They use Node's `util.parseEnv` without variable expansion. Process values win, including blanks. Conflicting file identities fail. An absent file is allowed if the process supplies all required values. Read or parse failures stop initialization. Use a Node version with `parseEnv` for file loading. Vite's automatic dotenv loading is disabled.
 
-Keep secrets outside browser inputs, source control, build contexts and logs. Both Compose builds use the [root Docker allowlist](../../.dockerignore). Review it when adding source formats, assets or build configuration. These rules do not restrict runtime bind mounts. Never put Migration credentials anywhere the Runtime process can read.
+Keep secrets outside browser inputs, source control, build contexts and logs. Never put Migration credentials anywhere the Runtime process can read.
 
 | Consumer | Required Compose inputs and ownership |
 | --- | --- |
@@ -96,6 +96,22 @@ Obtain authorization to start the services and write synthetic auth records. Bef
 **Verified at application level.** The focused Backend tests verify synthetic messages, private capture, and mailbox removal when the Nest application closes.
 
 **Outstanding at container level.** Normal Compose shutdown, mailbox removal during that shutdown, and capture after restarting the same container still require this smoke run. Record any missing prerequisite before attempting the run.
+
+## Container build inputs
+
+Both application services in [Compose](../../infrastructure/docker-compose.yml) build the `development` target from the repository root. This keeps npm workspace installs on the shared lockfile. Each Dockerfile has its own [API](../../infrastructure/docker/webApi.Dockerfile.dockerignore) or [Frontend](../../infrastructure/docker/webClient.Dockerfile.dockerignore) allowlist. Docker uses the matching file in place of the [root fallback](../../.dockerignore). Review the relevant Dockerfile, its allowlist, the fallback and the boundary test together when adding a source format, asset or build setting.
+
+Allow only the manifests, build configuration, sources and assets the image needs. Keep local dotenv files, registry credentials, pgpass files, private keys, credential directories and generated trees outside the context. Keep approved public Frontend build settings separate from server and Migration credentials. The development images require no build secrets. If a future approved build needs credentials, use a BuildKit secret mount scoped to the consuming instruction and keep its contents out of outputs, layers, caches and logs. Build arguments, image environment variables and copied files are unsuitable for secrets.
+
+Compose interpolation and development bind mounts are runtime inputs. Docker ignore rules do not filter those mounts. Keep host files available through the mounts limited to the configuration each service is meant to read. The tracked pgAdmin credential-file path requires owner-side classification. Its exclusion from a build does not establish the status of its contents or earlier artifacts.
+
+Run the boundary test with Node, Docker BuildKit, Compose and `tar` on a confirmed local Docker daemon. Set `CONTAINER_BUILD_DOCKER_SOCKET` to the local Unix socket. If Docker CLI plugins are installed outside the system plugin paths, set `CONTAINER_BUILD_CLI_PLUGINS` to their directory. Use an authorized environment for the public image and npm downloads.
+
+```sh
+node --test infrastructure/test/container-build-boundaries.test.cjs
+```
+
+The test stages application inputs under a temporary directory, adds synthetic credential files and resolves Compose with synthetic settings. It verifies both effective allowlists and the root fallback through BuildKit, builds both application services with and without cache, and inspects image configuration and saved layers. It starts only short-lived, network-disabled file-check containers. It does not run Compose startup, migrations or data services. Build artifacts use unique local image tags, printed by the test. Set `CONTAINER_BUILD_PROBE_ONLY=1` to check contexts without building the application images.
 
 ## Verify Test email
 

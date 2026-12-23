@@ -1,0 +1,37 @@
+# API build from the repository root. This file replaces the root policy.
+**
+!package.json
+!package-lock.json
+!webApi/package.json
+!webApi/nest-cli.json
+!webApi/tsconfig.json
+!webApi/tsconfig.build.json
+!webApi/src/**/*.ts
+!webApi/src/infrastructure/email/templates/*.hbs
+
+# Exclude private and generated paths even when descendants match source rules.
+**/.env*
+**/.env*/**
+**/.git
+**/.git/**
+**/.npmrc*
+**/.npmrc*/**
+**/.pgpass
+**/.pgpass/**
+**/pgpass
+**/pgpass/**
+**/.aws
+**/.aws/**
+**/.ssh
+**/.ssh/**
+**/.docker
+**/.docker/**
+**/node_modules
+**/node_modules/**
+**/dist
+**/dist/**
+**/coverage
+**/coverage/**
+**/.tmp
+**/.tmp/**
+**/*.spec.ts

@@ -7,10 +7,9 @@ COPY webApi/package.json ./webApi/package.json
 
 RUN npm run api:ci
 
-COPY webApi ./webApi
+COPY webApi/nest-cli.json webApi/tsconfig.json webApi/tsconfig.build.json ./webApi/
+COPY webApi/src ./webApi/src
 
 RUN npm run api:build
-
-EXPOSE ${PORT}
 
 CMD ["npm", "run", "api:start:dev"]
