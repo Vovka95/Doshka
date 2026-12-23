@@ -57,7 +57,9 @@ Standalone read-only investigations follow [TLO-008](task-lifecycle.md#tlo-008--
 
 ### CRD-008 — Incomplete Verification
 
-Report each skipped, unavailable or failed check, reason, affected behavior and residual risk. Critical gaps and failed required gates block affected functionality or integration. Never count missing evidence as a pass. Apply [TIC-007 and TIC-008](../testing/test-infrastructure-and-ci.md) even while the [workflow](../../.github/workflows/pr-checks.yml) only installs, lints and builds. Neither workspace test step runs in CI. Record any authorized equivalent evidence and outstanding requirements explicitly.
+Report each skipped, unavailable or failed check, reason, affected behavior and residual risk. Critical gaps and failed required gates block affected functionality or integration. Never count missing evidence as a pass.
+
+The [PR workflow](../../.github/workflows/pr-checks.yml) installs dependencies, runs lint and [focused configuration tests](environment-configuration.md#focused-verification), and builds both workspaces. Apply [TIC-007 and TIC-008](../testing/test-infrastructure-and-ci.md) even when the workflow covers only part of the required verification. Record any authorized equivalent evidence and outstanding requirements explicitly.
 
 ### CRD-009 — Pull Request Description
 
