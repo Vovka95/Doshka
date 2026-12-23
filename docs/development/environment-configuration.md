@@ -59,6 +59,16 @@ Both processes require a complete `postgres` or `postgresql` URL with explicit u
 - Omit `DATABASE_SYNCHRONIZE` or set it to exactly `false`. Both consumers disable synchronization, automatic migrations, and automatic extension installation. The initial schema requires `uuid-ossp`. A separately authorized provisioning step must make it available before applying the migration to an empty database.
 - Omit URL parameters. Only a verified TLS policy explicitly permitting the single parameter `sslmode=require` can accept it. Driver options use structured fields. Mandatory `channel_binding=require` is unsupported and blocks the existing Neon configuration. Do not strip the requirement to bypass validation.
 
+### Apply a reviewed migration
+
+Use `npm run migration:run -w webApi` from a dedicated Migration process on the approved Local service network, with the compiled Backend artifact for the reviewed revision. Obtain separate authorization for the exact target and migration batch before running it. Verify the service endpoint and volume identity independently of the connection URL. Supply only the dedicated process bindings described above. The command accepts no arguments. The standalone command supports Local. Disposable Test needs a trusted fixture policy and a same-session fixture check. Production execution remains blocked.
+
+The command checks the connected database, login and effective role, and access to the `public` application schema. The login must have scoped schema privileges without database ownership, role memberships, cluster administration authority or RLS bypass. The command takes a transaction-scoped advisory lock before invoking TypeORM. The transaction covers both migration history initialization and the pending migration batch. Competing runs of this command fail while that lock is held. Coordinate other schema tools separately. Migrations requiring work outside the transaction need a separately reviewed execution plan.
+
+If the command fails, pause rollout and competing schema work. Record the approved revision, target, last confirmed phase and redacted outcome. Check actual schema, ownership and migration history before retrying, especially after a disconnect or uncertain commit. Verify that any rollback restored the expected state. If changes persisted, the state is uncertain, or a non-reversible change is involved, obtain approval for a reviewed forward repair or a rehearsed restore with reconciliation of later writes. Verify schema, history, grants and application compatibility before resuming. Application rollback carries no database recovery authorization. See [database recovery](database-role-provisioning.md#recover-from-a-failed-transition) and [ADR-014](../adr/ADR-014-releases.md).
+
+Use `migration:create` and `migration:generate` only as separately authorized authoring operations. For history inspection, use an approved read-only query against the intended database. TypeORM's raw `migration:show` can initialize the history table.
+
 ## HTTP, authentication and mail
 
 | Input | Contract |
