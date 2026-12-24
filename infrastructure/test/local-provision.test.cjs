@@ -87,6 +87,12 @@ test('fresh provisioning confirms and revalidates before initialization and each
     assert.equal(managed.cluster.read(), '123456\nverified-volume');
 });
 
+test('an unknown catalog after first startup stops before pinning or applying privileges', async () => {
+    const { calls, ops, managed } = fixture({ state: 'unknown' });
+    await assert.rejects(provision(ops, managed), /identity or catalog state is unexpected/);
+    assert.deepEqual(calls, ['approve', 'revalidate', 'intent', 'database']);
+});
+
 test('refusal or resource changes after confirmation prevent every write and service start', async () => {
     const denied = fixture();
     denied.ops.approve = async () => { throw new Error('cancelled'); };
