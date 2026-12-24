@@ -47,6 +47,18 @@ Allow safe routine operations only on confirmed Local or Test targets. Protect p
 
 Apply the [managed Local setup contract](../development/environment-configuration.md#managed-local-setup-contract) to approved Local automation. A setup invocation alone grants no approval for privileged mutations or migration execution. Agents still require separate owner authorization for each applicable live operation.
 
+#### Disposable Local CI authorization
+
+The owner may conditionally preauthorize three separate actions on a disposable GitHub-hosted Ubuntu 24.04 runner using synthetic Local credentials. The approvals cover PostgreSQL provisioning, the exact reviewed initial migration, and documented Runtime grants. Each dispatch input defaults to false. The selected test mode must match all three inputs. Any migration request also identifies the reviewed initial migration source SHA-256.
+
+The [manual Local integration workflow](../../.github/workflows/local-environment-integration.yml) must be reviewed and merged to `dev` through a separate tooling PR before dispatch. Dispatch the workflow from `dev` with the full reviewed SHA at the approved same-repository feature ref tip. The read-only preflight publishes the workflow SHA, candidate SHA, mode, phase approvals, and run identity before the protected execution job can proceed. That job revalidates the same scope. A rerun requires a new dispatch and review. The reviewer checks the exact candidate revision, including executable build and dependency inputs.
+
+Before any dispatch, the owner configures the dedicated `local-environment-integration` GitHub Environment with deployments restricted to the `dev` branch, required reviewer approval, administrator bypass disabled, and no secrets. The single-owner configuration may allow self-review. The built-in checkout token has read-only contents access and is not persisted in the checkout. There are no push or pull request triggers.
+
+CI.1 stops after execution-job scope revalidation. It never checks out or runs the candidate, opens a live terminal relay, generates credentials, or contacts Docker or PostgreSQL. CI.2 requires separate approval to connect the relay to independent runtime probes and candidate processes. Run those processes from a separate checkout with a restricted environment. Keep the workflow, relay, and approval checks in the trusted `dev` checkout, outside the candidate's import path. Treat reviewed candidate code, the runner, and its Docker daemon as trusted for the job. Exact prompt matching cannot authenticate the process that wrote the prompt.
+
+For later approved live runs, keep terminal transcripts and credential-bearing diagnostics out of logs, outputs, summaries, artifacts, and caches. Publish sanitized results only. Bound prompt and job deadlines. On failure, stop only resources whose ownership still matches, preserve named volumes, and leave unverified resources to disposable runner teardown. Interactive Local approval and separate owner authorization for operations outside this workflow still apply.
+
 ### ASO-008 — Production access
 
 General development grants no Production access. Only explicitly approved operational work may use narrowly scoped least privilege to limit impact.
