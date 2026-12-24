@@ -14,6 +14,7 @@
         "docker:dev": "node infrastructure/local-compose.cjs dev",
         "docker:stop": "node infrastructure/local-compose.cjs stop",
         "docker:doctor": "node infrastructure/local-compose.cjs doctor",
+        "docker:setup": "node infrastructure/local-compose.cjs setup",
         "docker:logs": "node infrastructure/local-compose.cjs logs",
         "docker:ps": "node infrastructure/local-compose.cjs ps",
         "docker:webApi": "node infrastructure/local-compose.cjs webApi",

@@ -1,0 +1,270 @@
+const { createHash, randomBytes, randomUUID } = require('node:crypto');
+const {
+    closeSync, constants, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync,
+    openSync, readFileSync, readdirSync, realpathSync, rmdirSync, statfsSync, unlinkSync, writeFileSync,
+} = require('node:fs');
+const { homedir, release } = require('node:os');
+const { isAbsolute, join, relative, sep } = require('node:path');
+const { parseEnv } = require('node:util');
+
+const installationKey = 'DOSHKA_LOCAL_INSTALLATION_ID';
+const reservedBindings = [
+    installationKey,
+    'DOSHKA_MANAGED_RUNTIME',
+    'DOSHKA_DB_ADMIN_SECRET',
+    'DOSHKA_PGADMIN_SECRET',
+    'DOSHKA_RUNTIME_CONFIG_SECRET',
+];
+const credentialKeys = ['admin', 'migration', 'runtime', 'pgadmin', 'accessSigning', 'refreshSigning'];
+const installationPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const secretPattern = /^[A-Za-z0-9_-]{43}$/;
+const publicSettings = {
+    FRONTEND_PORT: '5173',
+    PORT: '4000',
+    DATABASE_PORT: '5432',
+    DATABASE_NAME: 'doshka_local',
+    DATABASE_USERNAME: 'doshka_admin',
+    PGADMIN_PORT: '5050',
+    PGADMIN_EMAIL: 'pgadmin@example.com',
+};
+
+function statIfPresent(path) {
+    try {
+        return lstatSync(path);
+    } catch (error) {
+        if (error.code !== 'ENOENT') {
+            throw error;
+        }
+    }
+}
+
+function inside(parent, path) {
+    const difference = relative(parent, path);
+    return !isAbsolute(difference) && difference !== '..' && !difference.startsWith('..' + sep);
+}
+
+function protectedDirectory(path, create) {
+    if (create) {
+        try {
+            mkdirSync(path, { mode: 0o700 });
+        } catch (error) {
+            if (error.code !== 'EEXIST') {
+                throw error;
+            }
+        }
+    }
+    const stat = statIfPresent(path);
+    if (!stat) {
+        throw new Error('Managed credential store is missing. Review the Local setup recovery procedure.');
+    }
+    if (!stat.isDirectory() || stat.uid !== process.getuid() || (stat.mode & 0o777) !== 0o700) {
+        throw new Error('Unsafe managed store permissions. Use an owner-only directory with mode 0700, without symlinks.');
+    }
+}
+
+function identityPaths(root, daemon, project, create) {
+    const home = realpathSync(homedir());
+    const checkout = realpathSync(root);
+    const parent = join(home, '.doshka');
+    const store = join(parent, 'local');
+    if (inside(checkout, store) || inside(store, checkout)) {
+        throw new Error('The managed credential store must be separate from the checkout and build context.');
+    }
+    const homeStat = lstatSync(home);
+    if (!homeStat.isDirectory() || homeStat.uid !== process.getuid() || (homeStat.mode & 0o022) !== 0) {
+        throw new Error('Unsafe home directory ownership or permissions for the managed credential store.');
+    }
+    if (process.platform === 'linux' && /microsoft/i.test(release())
+        && (inside('/mnt', home) || statfsSync(home).type === 0x01021997)) {
+        throw new Error('Use a home directory on the WSL 2 Linux filesystem for managed credentials.');
+    }
+    protectedDirectory(parent, create);
+    protectedDirectory(store, create);
+
+    const fingerprint = createHash('sha256').update(JSON.stringify([daemon, project])).digest('hex');
+    return {
+        checkout,
+        store,
+        recordPath: join(store, fingerprint + '.json'),
+        lockPath: join(store, 'setup.lock'),
+    };
+}
+
+function publishFile(path, contents) {
+    const temporary = path + '.' + randomUUID() + '.tmp';
+    let fd;
+    try {
+        fd = openSync(temporary, 'wx', 0o600);
+        if ((fstatSync(fd).mode & 0o777) !== 0o600) {
+            throw new Error('The filesystem cannot create owner-only files with mode 0600.');
+        }
+        writeFileSync(fd, contents);
+        fsyncSync(fd);
+        linkSync(temporary, path);
+    } catch (error) {
+        if (error.code === 'EEXIST') {
+            throw new Error('Local configuration appeared concurrently. No existing file was overwritten.');
+        }
+        throw error;
+    } finally {
+        if (fd !== undefined) {
+            closeSync(fd);
+            unlinkSync(temporary);
+        }
+    }
+}
+
+function readRecord(path) {
+    const stat = statIfPresent(path);
+    if (!stat?.isFile() || stat.uid !== process.getuid() || (stat.mode & 0o777) !== 0o600) {
+        throw new Error('Unsafe managed credential file. Expected a regular owner-only file with mode 0600.');
+    }
+    const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+        const opened = fstatSync(fd);
+        if (!opened.isFile() || opened.uid !== process.getuid() || (opened.mode & 0o777) !== 0o600
+            || opened.dev !== stat.dev || opened.ino !== stat.ino) {
+            throw new Error('Unsafe managed credential file. Expected a regular owner-only file with mode 0600.');
+        }
+        let record;
+        try {
+            record = JSON.parse(readFileSync(fd, 'utf8'));
+        } catch {
+            throw new Error('Managed credential record is incomplete or invalid. Recover it through the operator procedure.');
+        }
+        const values = credentialKeys.map((key) => record?.credentials?.[key]);
+        if (record?.version !== 1 || !installationPattern.test(record.id)
+            || values.some((value) => typeof value !== 'string' || !secretPattern.test(value))
+            || new Set(values).size !== values.length) {
+            throw new Error('Managed credential record is incomplete or invalid. Recover it through the operator procedure.');
+        }
+        return record;
+    } finally {
+        closeSync(fd);
+    }
+}
+
+function verifyRecord(record, checkout, daemon, project, id = record.id) {
+    if (record.checkout !== checkout || record.daemon !== daemon || record.project !== project
+        || record.database !== publicSettings.DATABASE_NAME || record.id !== id) {
+        throw new Error('Conflicting managed Local installation. Verify the checkout, daemon, and project with the operator.');
+    }
+}
+
+function legacyFilesPresent(root) {
+    return ['webApi/.env.backend', 'webApi/.env.migration', 'webClient/.env.frontend']
+        .some((file) => statIfPresent(join(root, file)));
+}
+
+function readLocalSettings(envFile) {
+    const stat = statIfPresent(envFile);
+    if (!stat) return undefined;
+    if (!stat.isFile()) {
+        throw new Error('infrastructure/.env must be a regular file. Review the Local configuration before continuing.');
+    }
+    try {
+        return parseEnv(readFileSync(envFile, 'utf8'));
+    } catch {
+        throw new Error('Could not read or parse infrastructure/.env. Review the Local configuration before continuing.');
+    }
+}
+
+function validateManagedSettings(settings) {
+    if (!installationPattern.test(settings[installationKey])
+        || Object.entries(publicSettings).some(([key, value]) => settings[key] !== value)
+        || Object.keys(settings).some((key) => key !== installationKey && !Object.hasOwn(publicSettings, key))) {
+        throw new Error('Managed Local configuration is inconsistent. Review the operator recovery procedure.');
+    }
+}
+
+function prepareManaged({ root, envFile, daemon, project, checkFresh }) {
+    const existing = readLocalSettings(envFile);
+    if ((existing && !Object.hasOwn(existing, installationKey)) || legacyFilesPresent(root)) {
+        throw new Error('Existing manual Local configuration was left unchanged. Use the manual workflow.');
+    }
+    if (existing) {
+        validateManagedSettings(existing);
+        const { checkout, recordPath } = identityPaths(root, daemon, project, false);
+        if (!statIfPresent(recordPath)) {
+            throw new Error('Managed credential record is missing. Do not regenerate it. Review the operator recovery procedure.');
+        }
+        verifyRecord(readRecord(recordPath), checkout, daemon, project, existing[installationKey]);
+        return;
+    }
+
+    checkFresh();
+    const { checkout, store, recordPath, lockPath } = identityPaths(root, daemon, project, true);
+    try {
+        mkdirSync(lockPath, { mode: 0o700 });
+    } catch (error) {
+        if (error.code === 'EEXIST') {
+            throw new Error('Managed setup is locked by another run or a stale lock. Verify the previous run before recovery.');
+        }
+        throw error;
+    }
+    try {
+        if (readLocalSettings(envFile) || legacyFilesPresent(root)) {
+            throw new Error('Local configuration appeared concurrently. No existing file was overwritten.');
+        }
+        checkFresh();
+        // Serialize discovery and publication across daemon targets for this checkout.
+        for (const file of readdirSync(store)) {
+            if (/^[0-9a-f]{64}\.json$/.test(file)) {
+                const candidate = join(store, file);
+                if (candidate !== recordPath && readRecord(candidate).checkout === checkout) {
+                    throw new Error('This checkout already has a managed record for a different Docker target. Retry on the original verified daemon and project, or use the operator recovery procedure.');
+                }
+            }
+        }
+        let record;
+        if (statIfPresent(recordPath)) {
+            record = readRecord(recordPath);
+            verifyRecord(record, checkout, daemon, project);
+        } else {
+            record = {
+                version: 1,
+                id: randomUUID(),
+                checkout,
+                daemon,
+                project,
+                database: publicSettings.DATABASE_NAME,
+                credentials: Object.fromEntries(credentialKeys.map((key) => [key, randomBytes(32).toString('base64url')])),
+            };
+            publishFile(recordPath, JSON.stringify(record) + '\n');
+        }
+        const settings = { ...publicSettings, [installationKey]: record.id };
+        publishFile(envFile, Object.entries(settings).map(([key, value]) => `${key}=${value}\n`).join(''));
+    } finally {
+        rmdirSync(lockPath);
+    }
+}
+
+function managedBindings(record, purpose) {
+    const keys = record.credentials;
+    const database = record.database;
+    if (purpose === 'migration') {
+        return { MIGRATION_DATABASE_URL: `postgresql://doshka_migration:${keys.migration}@database:5432/${database}` };
+    }
+    if (purpose !== 'runtime') {
+        throw new Error('Unsupported managed credential consumer.');
+    }
+    return {
+        DOSHKA_DB_ADMIN_SECRET: keys.admin,
+        DOSHKA_PGADMIN_SECRET: keys.pgadmin,
+        DOSHKA_RUNTIME_CONFIG_SECRET: [
+            `DATABASE_URL=postgresql://doshka_runtime:${keys.runtime}@database:5432/${database}`,
+            'DATABASE_SSL=false',
+            'DATABASE_SYNCHRONIZE=false',
+            'FRONTEND_ORIGIN=http://localhost:5173',
+            'COOKIE_SECURE=false',
+            `JWT_SECRET=${keys.accessSigning}`,
+            `JWT_REFRESH_SECRET=${keys.refreshSigning}`,
+            'JWT_EXPIRES_IN=15m',
+            'JWT_REFRESH_EXPIRES_IN=24h',
+            'MAIL_MODE=capture',
+            'EMAIL_FROM=sender@example.invalid',
+        ].join('\n') + '\n',
+    };
+}
+
+module.exports = { installationKey, reservedBindings, managedBindings, prepareManaged, validateManagedSettings };

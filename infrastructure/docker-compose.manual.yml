@@ -1,0 +1,10 @@
+services:
+    database:
+        environment:
+            POSTGRES_PASSWORD: ${DATABASE_PASSWORD:?required}
+
+    pgadmin:
+        environment:
+            PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_PASSWORD:?required}
+        volumes:
+            - ./pgadmin/pgpass:/pgadmin4/pgpass:ro

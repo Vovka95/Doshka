@@ -2,6 +2,7 @@ const { spawnSync } = require('node:child_process');
 const { existsSync, readFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { parseEnv } = require('node:util');
+const { installationKey } = require('./local-managed-config.cjs');
 
 const services = ['database', 'doshka_web_api', 'doshka_web_client', 'pgadmin'];
 const containerStates = ['created', 'restarting', 'running', 'removing', 'paused', 'exited', 'dead'];
@@ -23,7 +24,8 @@ function inspectSettings(root, envFile, validateSettings, report) {
         report('BLOCKED', message);
     }
 
-    if (!existsSync(join(root, 'webApi', '.env.backend'))) {
+    const managed = settings && Object.hasOwn(settings, installationKey);
+    if (!managed && !existsSync(join(root, 'webApi', '.env.backend'))) {
         report('BLOCKED', 'webApi/.env.backend is absent. Supply the approved Local Runtime configuration.');
     }
 
@@ -37,6 +39,9 @@ function inspectSettings(root, envFile, validateSettings, report) {
         return [];
     }
     report('PASS', 'Infrastructure Local settings and configured ports passed validation.');
+    if (managed) {
+        report('INFO', 'Managed configuration is prepared only. Credential record and provisioning state are unverified.');
+    }
     return portSettings.map((key) => [key, settings[key]]);
 }
 

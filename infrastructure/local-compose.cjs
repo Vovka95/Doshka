@@ -4,10 +4,12 @@ const { resolve } = require('node:path');
 const { createInterface } = require('node:readline/promises');
 const { parseEnv } = require('node:util');
 const { doctor } = require('./local-doctor.cjs');
+const { installationKey, reservedBindings, prepareManaged, validateManagedSettings } = require('./local-managed-config.cjs');
 
 const root = resolve(__dirname, '..');
 const project = 'infrastructure';
 const base = 'infrastructure/docker-compose.yml';
+const manual = 'infrastructure/docker-compose.manual.yml';
 const migration = 'infrastructure/docker-compose.migration.yml';
 const envFile = resolve(__dirname, '.env');
 const requiredSettings = [
@@ -51,10 +53,17 @@ function loadSettings() {
         throw new Error('Could not read infrastructure/.env. Use infrastructure/.env.example as the template.');
     }
     validateSettings(settings);
+    if (Object.hasOwn(settings, installationKey)) {
+        return settings;
+    }
     return Object.fromEntries(requiredSettings.map((key) => [key, settings[key]]));
 }
 
 function validateSettings(settings) {
+    if (Object.hasOwn(settings, installationKey)) {
+        validateManagedSettings(settings);
+        return;
+    }
     for (const key of requiredSettings) {
         if (!settings[key]?.trim() || /^<.*>$/.test(settings[key])) {
             throw new Error(`Set ${key} in infrastructure/.env before using Local Docker commands.`);
@@ -76,6 +85,7 @@ function run(executable, args, env, capture = false) {
         env,
         encoding: 'utf8',
         stdio: capture ? ['ignore', 'pipe', 'ignore'] : 'inherit',
+        ...(capture && { timeout: 5000 }),
     });
     if (result.error || result.status === null || (capture && result.status !== 0)) {
         throw new Error(`Could not complete the requested ${executable} operation.`);
@@ -101,7 +111,7 @@ async function confirmRemoval(context) {
 
 function validateOverrides() {
     for (const [key, value] of Object.entries(process.env)) {
-        if (key.startsWith('COMPOSE_') || key === 'DOCKER_HOST' || requiredSettings.includes(key)) {
+        if (key.startsWith('COMPOSE_') || key === 'DOCKER_HOST' || requiredSettings.includes(key) || reservedBindings.includes(key)) {
             throw new Error(`Unset ${key}. Local Docker target settings are managed by this command.`);
         }
         if (value !== 'local' && ['APP_ENV', 'VITE_APP_ENV'].includes(key)) {
@@ -122,8 +132,50 @@ function localContext(queryDocker) {
     return context;
 }
 
+function dockerEnvironment() {
+    return Object.fromEntries(
+        ['PATH', 'HOME', 'DOCKER_CONFIG', 'DOCKER_CONTEXT', 'XDG_CONFIG_HOME', 'XDG_RUNTIME_DIR']
+            .filter((key) => process.env[key] !== undefined)
+            .map((key) => [key, process.env[key]]),
+    );
+}
+
+function setupConfiguration() {
+    if (typeof parseEnv !== 'function') {
+        throw new Error('Local Docker commands require Node.js with util.parseEnv support.');
+    }
+    const env = dockerEnvironment();
+    const context = localContext((args) => run('docker', args, env, true));
+    const query = (args) => run('docker', ['--context', context, ...args], env, true);
+    query(['compose', 'version', '--short']);
+    const [daemon, os] = query(['info', '--format', '{{.ID}}|{{.OSType}}']).split('|');
+    if (!/^[\w:-]+$/.test(daemon) || os !== 'linux') {
+        throw new Error('Could not verify a Linux Docker daemon identity for managed Local configuration.');
+    }
+    prepareManaged({
+        root, envFile, daemon, project,
+        checkFresh() {
+            const volumes = query(['volume', 'ls', '--format', '{{.Name}}']).split('\n');
+            const containers = query(['ps', '-aq', '--filter', `label=com.docker.compose.project=${project}`]);
+            const networks = query(['network', 'ls', '-q', '--filter', `label=com.docker.compose.project=${project}`]);
+            if (volumeNames.some((volume) => volumes.includes(project + '_' + volume)) || containers || networks) {
+                throw new Error('Existing Local project resources were found. Managed setup does not adopt existing installations.');
+            }
+        },
+    });
+    console.log('Managed Local configuration prepared. PostgreSQL provisioning and schema preparation are still required.');
+    return 0;
+}
+
 async function main() {
     const [command, ...args] = process.argv.slice(2);
+    if (command === 'setup') {
+        validateOverrides();
+        if (args.length !== 1 || args[0] !== '--config-only') {
+            throw new Error('Use npm run docker:setup -- --config-only. Full Local setup is not available yet.');
+        }
+        return setupConfiguration();
+    }
     if ((!commands.has(command) && command !== 'doctor') || args.length) {
         throw new Error('Select a supported Local Docker command without additional arguments.');
     }
@@ -133,7 +185,11 @@ async function main() {
     }
 
     const settings = loadSettings();
-    const env = { ...process.env, ...settings };
+    const managed = Object.hasOwn(settings, installationKey);
+    if (managed && !['build', 'build:no-cache', 'ps', 'logs'].includes(command)) {
+        throw new Error('Managed Local configuration is prepared only. Complete the approved provisioning workflow before using this command.');
+    }
+    const env = { ...(managed ? dockerEnvironment() : process.env), ...settings };
     if (command !== 'migration:run') {
         delete env.MIGRATION_DATABASE_URL;
     }
@@ -145,7 +201,10 @@ async function main() {
     if (command === 'maintenance:remove-volumes') {
         await confirmRemoval(context);
     }
-    const files = command === 'migration:run' ? [base, migration] : [base];
+    const files = managed ? [base] : [base, manual];
+    if (command === 'migration:run') {
+        files.push(migration);
+    }
     return run('docker', [
         '--context', context,
         'compose', '--project-name', project, '--env-file', '/dev/null',

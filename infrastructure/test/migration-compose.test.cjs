@@ -6,6 +6,7 @@ const { scripts } = require('../../package.json');
 
 const root = path.resolve(__dirname, '../..');
 const base = 'infrastructure/docker-compose.yml';
+const manual = 'infrastructure/docker-compose.manual.yml';
 const overlay = 'infrastructure/docker-compose.migration.yml';
 const canary = 'synthetic-migration-credential';
 
@@ -49,7 +50,7 @@ function composeConfig(files, profiles = [], credential) {
 
 test('ordinary startup uses the base config and never includes Migration', () => {
     assert.equal(scripts['docker:dev'], 'node infrastructure/local-compose.cjs dev');
-    const { services, secrets, volumes } = composeConfig([base], ['*'], canary);
+    const { services, secrets, volumes } = composeConfig([base, manual], ['*'], canary);
     assert.deepEqual(Object.keys(services).sort(), [
         'database',
         'doshka_web_api',
@@ -65,6 +66,10 @@ test('ordinary startup uses the base config and never includes Migration', () =>
         }
     }
     assert.deepEqual(Object.keys(volumes).sort(), ['db_data', 'pgadmin_data']);
+    assert.equal(services.database.environment.POSTGRES_PASSWORD, 'synthetic_database_password');
+    assert.equal(services.pgadmin.environment.PGADMIN_DEFAULT_PASSWORD, 'synthetic_pgadmin_password');
+    assert.ok(services.pgadmin.volumes.some(({ target }) => target === '/pgadmin4/pgpass'));
+    assert.equal(services.doshka_web_api.environment.DOSHKA_MANAGED_RUNTIME, undefined);
     assert.equal(composeConfig([base, overlay]).services.migration, undefined);
 });
 
@@ -75,7 +80,7 @@ test('the explicit command selects a one-shot service with its own credential', 
     );
     assert.equal(scripts['docker:migration:generate'], undefined);
     const { services, secrets } = composeConfig(
-        [base, overlay],
+        [base, manual, overlay],
         ['migration'],
         canary,
     );

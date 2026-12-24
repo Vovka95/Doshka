@@ -1,0 +1,29 @@
+services:
+    database:
+        environment:
+            POSTGRES_PASSWORD_FILE: /run/secrets/local_database_admin
+        secrets:
+            - source: local_database_admin
+              mode: 0400
+
+    doshka_web_api:
+        environment:
+            DOSHKA_MANAGED_RUNTIME: 'true'
+        secrets:
+            - source: local_runtime_config
+              mode: 0400
+
+    pgadmin:
+        environment:
+            PGADMIN_DEFAULT_PASSWORD_FILE: /run/secrets/local_pgadmin_password
+        secrets:
+            - source: local_pgadmin_password
+              mode: 0400
+
+secrets:
+    local_database_admin:
+        environment: DOSHKA_DB_ADMIN_SECRET
+    local_runtime_config:
+        environment: DOSHKA_RUNTIME_CONFIG_SECRET
+    local_pgadmin_password:
+        environment: DOSHKA_PGADMIN_SECRET

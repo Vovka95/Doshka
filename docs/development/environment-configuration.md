@@ -18,7 +18,7 @@ Use the exact lowercase values. The launching process selects the environment be
 ## Local sources and precedence
 
 1. The root Docker scripts use [infrastructure/.env.example](../../infrastructure/.env.example) as the template for `infrastructure/.env`. The runner reads that file with Node’s `util.parseEnv` and supplies only the listed Compose inputs. Values are literal. Unset inherited Compose controls and any shell bindings for the listed inputs before running the commands.
-2. Compose explicitly maps each service's inputs. It does not inject a shared `env_file`. Existing bind mounts expose `webApi` at `/app/webApi` and `webClient` at `/app/webClient`.
+2. Compose explicitly maps each service's inputs. Root Docker commands combine the common Compose file with the [manual bindings](../../infrastructure/docker-compose.manual.yml) for manually configured installations. Existing bind mounts expose `webApi` at `/app/webApi` and `webClient` at `/app/webClient`.
 3. [Runtime loading](../../webApi/src/infrastructure/config/environment.config.ts) resolves `webApi/.env.backend` from the source or compiled configuration module. [Frontend loading](../../webClient/config/load-public-config.ts) resolves `webClient/.env.frontend` relative to the loader module. The expected container paths are `/app/webApi/.env.backend` and `/app/webClient/.env.frontend`.
 4. Both loaders accept files only in Local. They use Node's `util.parseEnv` without variable expansion. Process values win, including blanks. Conflicting file identities fail. An absent file is allowed if the process supplies all required values. Read or parse failures stop initialization. Use a Node version with `parseEnv` for file loading. Vite's automatic dotenv loading is disabled.
 
@@ -43,6 +43,7 @@ Run the npm commands from the repository root using Docker Compose and a Node.js
 | `npm run docker:stop` | Takes down the containers and network. The PostgreSQL and pgAdmin named volumes persist. |
 | `npm run docker:ps` / `npm run docker:logs` | Lists services / follows service logs. |
 | `npm run docker:doctor` | Reports Local prerequisite, configuration, and Docker metadata checks. |
+| `npm run docker:setup -- --config-only` | Prepares managed configuration for a verified new installation. It only writes missing configuration and credential files. |
 | `npm run docker:build` / `npm run docker:build:no-cache` | Builds Local application images with the normal cache / with the cache disabled. |
 | `npm run docker:db:start` | Starts just PostgreSQL for separately authorized provisioning. |
 | `npm run docker:db` | Opens `psql` in the `database` service with its configured initialization login and database. Keep SQL within your authorized operation. |
@@ -60,11 +61,14 @@ Resolve each `BLOCKED` item before retrying. A blocked check returns a nonzero e
 
 ### Managed Local setup contract
 
-Managed setup is an approved design for later increments. Use the existing [provisioning procedure](database-role-provisioning.md#provision-a-fresh-database) until `docker:setup` is available.
+Run `npm run docker:setup -- --config-only` on a confirmed Local Linux-container daemon with no existing project containers, network, or named volumes. It prepares configuration only. Managed database startup and migrations are gated until provisioning and schema preparation are available. Existing manual installations continue to use `npm run docker:dev` and the [operator provisioning procedure](database-role-provisioning.md#provision-a-fresh-database).
 
-- The managed store will use owner-only, per-user files outside the checkout on macOS, Linux, and Windows through WSL 2 with Docker Desktop Linux containers. Permission-protected files are approved for Local-only credentials without mandatory encryption at rest. Generate independent credentials and deliver them only to the service or one-shot process that needs them. Keep values out of logs, tracked files, process arguments and build inputs. Existing files and credentials must never be silently overwritten or rotated.
+- The managed store uses owner-only per-user files under `$HOME/.doshka/local`, outside the checkout. The record is keyed by the daemon and Compose project and contains a random installation ID bound to the checkout and Local database. The ignored infrastructure file contains the ID and non-secret settings. Use the Linux filesystem inside WSL 2 with Docker Desktop Linux containers. Permission-protected files are approved for Local-only credentials without mandatory encryption at rest. Existing files and credentials are never silently overwritten or rotated.
+- [Managed Compose bindings](../../infrastructure/docker-compose.managed.yml) scope Admin and pgAdmin bootstrap secrets to their respective services and the fixed managed Runtime file to the Backend. The Migration credential is separate and reserved for the one-shot process. Managed build commands use the common Compose file and a restricted Docker environment without managed credentials. Keep credential values out of logs, tracked files, process arguments, and build inputs.
 - Setup may provision positively identified fresh Local environments and resume recognized partial states after explicit operator approval for privileged database changes. Prepared environments require no changes. Unknown, conflicting, and legacy states require operator-led review and recovery. Setup cannot adopt environments, repair credentials, reset databases, or delete volumes automatically.
 - Setup may invoke the existing one-shot Migration service after separate, explicit operator confirmation of the exact Local target and reviewed migration batch. The approved manifest must correspond to the same built artifact that executes the migration. The standalone Migration command remains available. Routine `docker:dev` startup never runs migrations.
+
+If publishing the checkout configuration was interrupted after the private record was created, rerun config-only setup on the same verified empty daemon and project to reuse the record. Setup checks for an unresolved record for the checkout before creating one and stops if that record belongs to a different Docker target. A shared lock serializes record discovery and publication across targets. For a missing or damaged record, unsafe permissions, a mismatched installation, or a lock that persists after confirming no setup is running, stop and use the [operator recovery procedure](database-role-provisioning.md#recover-from-a-failed-transition). Preserve the remaining files and volumes while the owner reviews the state. Do not recreate credentials from an incomplete record or clear a lock while another setup may be running.
 
 ### Use pgAdmin with a custom PostgreSQL username
 

@@ -9,13 +9,16 @@ const { scripts } = require('../../package.json');
 function fixture(t) {
     const directory = mkdtempSync(path.join(tmpdir(), 'doshka-local-compose-'));
     t.after(() => rmSync(directory, { recursive: true, force: true }));
-    const infrastructure = path.join(directory, 'infrastructure');
+    const checkout = path.join(directory, 'checkout');
+    const infrastructure = path.join(checkout, 'infrastructure');
+    const home = path.join(directory, 'home');
     const runner = path.join(infrastructure, 'local-compose.cjs');
     const envFile = path.join(infrastructure, '.env');
     const callsFile = path.join(directory, 'calls.jsonl');
     const mockFile = path.join(directory, 'mock.json');
-    mkdirSync(infrastructure);
-    mkdirSync(path.join(directory, 'webApi'));
+    mkdirSync(infrastructure, { recursive: true });
+    mkdirSync(path.join(checkout, 'webApi'));
+    mkdirSync(home);
     const settings = [
         'FRONTEND_PORT=5173',
         'PORT=4000',
@@ -29,8 +32,9 @@ function fixture(t) {
     ].join('\n');
     copyFileSync(path.join(__dirname, '..', 'local-compose.cjs'), runner);
     copyFileSync(path.join(__dirname, '..', 'local-doctor.cjs'), path.join(infrastructure, 'local-doctor.cjs'));
+    copyFileSync(path.join(__dirname, '..', 'local-managed-config.cjs'), path.join(infrastructure, 'local-managed-config.cjs'));
     writeFileSync(envFile, settings);
-    writeFileSync(path.join(directory, 'webApi', '.env.backend'), 'JWT_SECRET=synthetic_backend_canary');
+    writeFileSync(path.join(checkout, 'webApi', '.env.backend'), 'JWT_SECRET=synthetic_backend_canary');
     writeFileSync(path.join(directory, 'docker'), `#!${process.execPath}
 const { appendFileSync, readFileSync } = require('node:fs');
 const path = require('node:path');
@@ -39,6 +43,18 @@ const mock = JSON.parse(readFileSync(path.join(__dirname, 'mock.json'), 'utf8'))
 appendFileSync(path.join(__dirname, 'calls.jsonl'), JSON.stringify(args) + '\\n');
 if (args[0] === 'context') {
     console.log(args[1] === 'show' ? 'fixture' : mock.endpoint);
+} else if (mock.setup) {
+    if (args[2] === 'compose' && args[3] === 'version') {
+        console.log('fixture-compose');
+    } else if (args[2] === 'info') {
+        console.log('fixture-daemon|linux');
+    } else if (args[2] === 'volume' && args[3] === 'ls') {
+        console.log(mock.setup.volumes || '');
+    } else if (args[2] === 'ps' || args[2] === 'network') {
+        console.log('');
+    } else {
+        process.exitCode = 99;
+    }
 } else if (mock.doctor) {
     if (process.env.MIGRATION_DATABASE_URL || process.env.DATABASE_PASSWORD || process.env.PGADMIN_PASSWORD) {
         appendFileSync(path.join(__dirname, 'calls.jsonl'), '["unexpected credential binding"]\\n');
@@ -65,6 +81,13 @@ if (args[0] === 'context') {
     } else {
         process.exitCode = 99;
     }
+} else if (mock.checkCleanBuild) {
+    const allowed = ['--context', 'fixture', 'compose', '--project-name', 'infrastructure',
+        '--env-file', '/dev/null', '-f', 'infrastructure/docker-compose.yml', 'build'];
+    if (JSON.stringify(args) !== JSON.stringify(allowed) ||
+        Object.values(process.env).some((value) => value.includes('synthetic_build_canary'))) {
+        process.exitCode = 99;
+    }
 } else {
     console.log(process.env.MIGRATION_DATABASE_URL ? 'migration binding supplied' : 'no migration binding');
 }
@@ -82,9 +105,9 @@ require('node:readline/promises').createInterface = () => ({
 });
 `);
     return {
-        run(command, { endpoint = 'unix:///fixture/docker.sock', answer, env = {}, args = [], doctor } = {}) {
+        run(command, { endpoint = 'unix:///fixture/docker.sock', answer, env = {}, args = [], doctor, setup, checkCleanBuild } = {}) {
             writeFileSync(callsFile, '');
-            writeFileSync(mockFile, JSON.stringify({ endpoint, doctor }));
+            writeFileSync(mockFile, JSON.stringify({ endpoint, doctor, setup, checkCleanBuild }));
             const result = spawnSync(process.execPath, [
                 ...(answer === undefined ? [] : ['--require', fakeTerminal]),
                 runner,
@@ -93,7 +116,7 @@ require('node:readline/promises').createInterface = () => ({
             ], {
                 cwd: tmpdir(),
                 encoding: 'utf8',
-                env: { PATH: directory, FIXTURE_ANSWER: answer, ...env },
+                env: { PATH: directory, HOME: home, FIXTURE_ANSWER: answer, ...env },
             });
             const calls = readFileSync(callsFile, 'utf8').trim();
             return {
@@ -106,14 +129,14 @@ require('node:readline/promises').createInterface = () => ({
         },
         removeSettings() {
             unlinkSync(envFile);
-            unlinkSync(path.join(directory, 'webApi', '.env.backend'));
+            unlinkSync(path.join(checkout, 'webApi', '.env.backend'));
         },
     };
 }
 
 const compose = [
     '--context', 'fixture', 'compose', '--project-name', 'infrastructure', '--env-file', '/dev/null',
-    '-f', 'infrastructure/docker-compose.yml',
+    '-f', 'infrastructure/docker-compose.yml', '-f', 'infrastructure/docker-compose.manual.yml',
 ];
 
 test('public startup, shutdown, and database commands use fixed Local arguments', (t) => {
@@ -283,4 +306,37 @@ test('doctor flags mismatched volume labels and other project port publications'
     assert.match(result.stdout, /infrastructure_db_data has unexpected Compose labels/);
     assert.match(result.stdout, /DATABASE_PORT is published by a container outside the Local project/);
     assert.doesNotMatch(result.stdout, /FRONTEND_PORT is published/);
+});
+
+test('config-only setup dispatches only metadata checks and leaves managed startup gated', (t) => {
+    const local = fixture(t);
+    local.removeSettings();
+    assert.equal(scripts['docker:setup'], 'node infrastructure/local-compose.cjs setup');
+    const wrongMode = local.run('setup');
+    assert.equal(wrongMode.status, 1);
+    assert.deepEqual(wrongMode.calls, []);
+
+    const result = local.run('setup', { args: ['--config-only'], setup: {} });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /configuration prepared.*provisioning and schema preparation/);
+    assert.deepEqual(result.calls.map((args) => args[0] === 'context' ? args.slice(0, 2) : args.slice(2, 4)), [
+        ['context', 'show'], ['context', 'inspect'], ['compose', 'version'], ['info', '--format'],
+        ['volume', 'ls'], ['ps', '-aq'], ['network', 'ls'],
+        ['volume', 'ls'], ['ps', '-aq'], ['network', 'ls'],
+    ]);
+    for (const command of ['dev', 'db:start', 'migration:run', 'maintenance:remove-volumes']) {
+        const blocked = local.run(command);
+        assert.equal(blocked.status, 1);
+        assert.match(blocked.stderr, /Managed Local configuration is prepared only/);
+        assert.deepEqual(blocked.calls, []);
+    }
+    const build = local.run('build', {
+        checkCleanBuild: true,
+        env: { JWT_SECRET: 'synthetic_build_canary', MIGRATION_DATABASE_URL: 'synthetic_build_canary' },
+    });
+    assert.equal(build.status, 0, build.stderr);
+    const doctor = local.run('doctor', { doctor: {} });
+    assert.equal(doctor.status, 0, doctor.stdout);
+    assert.match(doctor.stdout, /Managed configuration is prepared only/);
+    assert.doesNotMatch(doctor.stdout, /webApi\/\.env\.backend is absent/);
 });

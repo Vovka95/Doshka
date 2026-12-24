@@ -40,7 +40,6 @@ services:
         environment:
             POSTGRES_DB: ${DATABASE_NAME:?required}
             POSTGRES_USER: ${DATABASE_USERNAME:?required}
-            POSTGRES_PASSWORD: ${DATABASE_PASSWORD:?required}
         healthcheck:
             test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
             interval: 5s
@@ -56,7 +55,6 @@ services:
         restart: always
         environment:
             PGADMIN_DEFAULT_EMAIL: ${PGADMIN_EMAIL:?required}
-            PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_PASSWORD:?required}
             PGADMIN_CONFIG_SERVER_MODE: "False"
             PGADMIN_CONFIG_MASTER_PASSWORD_REQUIRED: "False"
         ports:
@@ -64,7 +62,6 @@ services:
         volumes:
             - pgadmin_data:/var/lib/pgadmin
             - ./pgadmin/servers.json:/pgadmin4/servers.json:ro
-            - ./pgadmin/pgpass:/pgadmin4/pgpass:ro
         depends_on:
             - database
 
