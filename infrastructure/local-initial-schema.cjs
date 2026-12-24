@@ -263,7 +263,7 @@ function schemaOperations(options, managed) {
         migrate(scope) {
             if (imageId(scope.image) !== scope.image) throw new Error('The approved Local image changed.');
             console.log('Applying the approved Local migration batch.');
-            const result = compose([base, migrationFile, scopedFile], ['run', '--rm', '--no-deps', '--no-build', '--pull', 'never', 'migration'], {
+            const result = compose([base, migrationFile, scopedFile], ['run', '--rm', '--no-deps', '--pull', 'never', 'migration'], {
                 ...managedBindings(record, 'migration'),
                 DOSHKA_LOCAL_MIGRATION_IMAGE: scope.image,
                 DOSHKA_LOCAL_MIGRATION_SCOPE: JSON.stringify(scope),

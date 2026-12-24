@@ -138,7 +138,7 @@ test('daily startup refuses a missing or replaced volume before opening the data
     assert.deepEqual(calls, ['database-readiness']);
 });
 
-test('stopped PostgreSQL is inspected without its startup entrypoint or credentials before any start', async (t) => {
+function dockerFixture(t) {
     const fs = require('node:fs');
     const bin = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'doshka-readiness-test-'));
     t.after(() => fs.rmSync(bin, { recursive: true, force: true }));
@@ -148,8 +148,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const args = process.argv.slice(2);
 fs.appendFileSync(path.join(__dirname, 'calls'), JSON.stringify(args) + '\\n');
-if (args[2] === 'image') console.log('sha256:' + 'c'.repeat(64));
+if (args[2] === 'image') console.log('${artifact.image}');
 else if (args[2] === 'run') console.log('Database system identifier: 999999');
+else if (args[2] === 'compose' && process.env.DOSHKA_LOCAL_MIGRATION_IMAGE === '${artifact.image}') console.log('Migrations applied: 1');
 else process.exitCode = 99;
 `, { mode: 0o700 });
     const { schemaOperations } = require('../local-initial-schema.cjs');
@@ -157,10 +158,37 @@ else process.exitCode = 99;
     const adapter = schemaOperations({
         root, project: 'infrastructure', env: { PATH: bin }, target, readTarget: () => target,
     }, {
-        settings: {}, record: { credentials: { admin: 'synthetic-secret' } }, verify() {},
+        settings: {}, record: { database: 'doshka_local', credentials: { admin: 'synthetic-secret', migration: 'synthetic-migration' } }, verify() {},
     });
+    return { adapter, readCalls: () => fs.readFileSync(capture, 'utf8').trim().split('\n').map(JSON.parse) };
+}
+
+test('managed migration checks the approved image and uses Compose run without building or pulling', (t) => {
+    const { adapter, readCalls } = dockerFixture(t);
+    adapter.migrate({ ...artifact, pending: [name] });
+    const calls = readCalls();
+    assert.equal(calls.length, 2);
+    assert.deepEqual(calls[0].slice(2, 5), ['image', 'inspect', artifact.image]);
+    assert.deepEqual(calls[1].slice(2), [
+        'compose', '--project-name', 'infrastructure', '--env-file', '/dev/null',
+        '-f', 'infrastructure/docker-compose.yml',
+        '-f', 'infrastructure/docker-compose.migration.yml',
+        '-f', 'infrastructure/docker-compose.initial-migration.yml',
+        'run', '--rm', '--no-deps', '--pull', 'never', 'migration',
+    ]);
+});
+
+test('managed migration stops before Compose if the inspected image differs', (t) => {
+    const { adapter, readCalls } = dockerFixture(t);
+    const image = 'sha256:' + 'c'.repeat(64);
+    assert.throws(() => adapter.migrate({ ...artifact, image, pending: [name] }), /approved Local image changed/);
+    assert.deepEqual(readCalls().map(args => args.slice(2, 5)), [['image', 'inspect', image]]);
+});
+
+test('stopped PostgreSQL is inspected without its startup entrypoint or credentials before any start', async (t) => {
+    const { adapter, readCalls } = dockerFixture(t);
     await assert.rejects(adapter.startVerifiedDatabase({ containers: {} }, '123456'), /identity changed/);
-    const calls = fs.readFileSync(capture, 'utf8').trim().split('\n').map(JSON.parse);
+    const calls = readCalls();
     assert.deepEqual(calls.map((args) => args[2]), ['image', 'run']);
     assert.ok(calls[1].includes('type=volume,source=infrastructure_db_data,target=/data,readonly,volume-nocopy'));
     assert.match(calls[1].at(-1), /PG_VERSION.*pg_controldata/);
