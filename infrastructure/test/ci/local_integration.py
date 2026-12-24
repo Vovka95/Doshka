@@ -38,6 +38,28 @@ SECRET_FILES = {"database": "local_database_admin", "pgadmin": "local_pgadmin_pa
                 "doshka_web_api": "local_runtime_config"}
 KEYS = {"admin", "migration", "runtime", "pgadmin", "accessSigning", "refreshSigning"}
 LABEL = "com.doshka.local.installation"
+SETUP_TERMINAL_LIMIT = 4096
+# Exact messages reviewed at candidate a26fc255b59f122f6118ae75731e38b4d80d3e70.
+SETUP_TERMINAL_MESSAGES = {
+    b"Starting managed Local PostgreSQL only.": "PostgreSQL startup",
+    b"Preparing restricted PostgreSQL roles, extension, and grants.": "PostgreSQL provisioning",
+    b"Starting managed Local pgAdmin without replacing saved registrations.": "pgAdmin startup",
+    b"PostgreSQL prerequisites and pgAdmin prepared. Initial schema preparation is still required.":
+        "provisioning completed",
+}
+SETUP_TERMINAL_ERRORS = {
+    b"Local resources changed after confirmation. Review the new state and rerun setup.":
+        "resources changed after confirmation",
+    b"Local PostgreSQL changed after confirmation. Review the new state and rerun setup.":
+        "PostgreSQL changed after confirmation",
+    b"Local PostgreSQL prerequisites could not be verified.": "PostgreSQL prerequisite verification failed",
+    b"Managed pgAdmin did not become ready. Preserve its volume and inspect the Local service diagnostics.":
+        "pgAdmin readiness failed",
+}
+
+
+class ShutdownFailure(Denied):
+    pass
 
 
 class LoopbackOnly(HTTPRedirectHandler):
@@ -76,6 +98,43 @@ def terminal_read(fd, length, timeout):
         if error.errno == errno.EIO:  # Linux PTY EOF
             return b""
         raise
+
+
+def classify_setup_terminal(fd, deadline):
+    output = bytearray()
+    while len(output) <= SETUP_TERMINAL_LIMIT:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return ("terminal timeout",), False
+        try:
+            chunk = terminal_read(fd, SETUP_TERMINAL_LIMIT + 1 - len(output), remaining)
+        except Denied:
+            return ("terminal timeout",), False
+        except BlockingIOError:
+            continue
+        except OSError:
+            return ("terminal read failed",), False
+        if not chunk:
+            break
+        output.extend(chunk)
+    else:
+        return ("terminal output limit exceeded",), False
+
+    if not output:
+        return (), True
+    lines = bytes(output).split(b"\r\n")
+    if lines.pop():
+        return ("incomplete terminal output",), False
+    errors = []
+    diagnostics = []
+    for line in lines:
+        if line in SETUP_TERMINAL_ERRORS:
+            errors.append(SETUP_TERMINAL_ERRORS[line])
+        elif line in SETUP_TERMINAL_MESSAGES:
+            diagnostics.append(SETUP_TERMINAL_MESSAGES[line])
+        else:
+            return ("unrecognized terminal output",), False
+    return tuple(dict.fromkeys(errors + diagnostics)), not errors
 
 
 def compiled_digest(archive):
@@ -390,19 +449,28 @@ class Scenario:
                         self.remaining(30)
                     finally:
                         self.prompt_deadline = None
-                require(terminal_read(fd, 1, min(120, max(0, self.deadline - time.monotonic()))) == b"",
-                        "Unexpected additional Local setup prompt or diagnostic.")
-                until = time.monotonic() + 3
-                waited, status = os.waitpid(pid, os.WNOHANG)
-                while not waited and time.monotonic() < until:
-                    time.sleep(0.05)
+                until = min(self.deadline, time.monotonic() + 120)
+                categories, terminal_ok = classify_setup_terminal(fd, until)
+                exit_category = "exit status unavailable"
+                exit_ok = False
+                exit_deadline = min(self.deadline, time.monotonic() + 3)
+                while time.monotonic() < exit_deadline:
                     waited, status = os.waitpid(pid, os.WNOHANG)
-                require(waited, "Local setup did not exit after closing its terminal.")
-                pid = None
-                require(os.waitstatus_to_exitcode(status) == 0, "Local setup failed after an approved phase.")
+                    if waited:
+                        pid = None
+                        code = os.waitstatus_to_exitcode(status)
+                        exit_ok = code == 0
+                        exit_category = ("exit zero" if exit_ok else
+                                         "terminated by signal" if code < 0 else "nonzero exit")
+                        break
+                    time.sleep(max(0, min(0.05, exit_deadline - time.monotonic())))
+                require(terminal_ok and exit_ok,
+                        "Local setup failed after confirmation (" + ", ".join((*categories, exit_category)) + ").")
                 require(output.tell() <= 8 * 1024 * 1024, "Local setup diagnostic limit exceeded.")
                 output.seek(0)
-                self.scan(output.read())
+                self.scan(output.read(8 * 1024 * 1024 + 1))
+                if categories:
+                    self.report.append("Local setup terminal diagnostics (" + ", ".join(categories) + ").")
             finally:
                 if pid is not None:
                     try:
@@ -640,11 +708,20 @@ print(json.dumps([[r['id'], r['name'], r['host'], r['port'], r['maintenance_db']
                         for row in events.splitlines()), "Warm startup pulled, built, or retagged an image.")
 
     def stop(self):
-        volumes, containers = self.owned()
+        try:
+            volumes, containers = self.owned()
+        except Exception:
+            raise ShutdownFailure("Local shutdown ownership verification failed.") from None
         if volumes or containers:
-            self.npm("stop", timeout=90)
-        after, stopped = self.owned()
-        require(after == volumes and not stopped, "Local shutdown changed volumes or left containers running.")
+            try:
+                self.npm("stop", timeout=90)
+            except Exception:
+                raise ShutdownFailure("Local shutdown stop command failed.") from None
+        try:
+            after, stopped = self.owned()
+            require(after == volumes and not stopped, "Local shutdown changed volumes or left containers running.")
+        except Exception:
+            raise ShutdownFailure("Local shutdown post-stop verification failed.") from None
 
     def run(self):
         self.daemon = self.target()["daemon"]
@@ -753,8 +830,8 @@ def main():
                     try:
                         scenario.deadline = time.monotonic() + 115
                         scenario.stop()
-                    except Exception:
-                        print("Safe shutdown could not be verified. Runner disposal will retire the fixture.")
+                    except ShutdownFailure as error:
+                        print(f"{error} Runner disposal will retire the fixture.")
                 raise
             scenario.deadline = time.monotonic() + 115
             scenario.stop()
