@@ -72,7 +72,7 @@ jobs:
                   ref: ${{ github.sha }}
                   path: trusted
                   persist-credentials: false
-            - name: Revalidate approved scope before checking out candidate
+            - name: Verify Environment owner approval before candidate checkout
               env:
                   APPROVED_SCOPE_DIGEST: ${{ needs.preflight.outputs.scope_digest }}
               run: /usr/bin/python3 -IB trusted/infrastructure/test/ci/local_approval_relay.py execution

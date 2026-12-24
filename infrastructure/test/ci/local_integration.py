@@ -2,6 +2,7 @@
 
 import errno
 import hashlib
+import io
 import json
 import os
 import pty
@@ -12,6 +13,7 @@ import signal
 import socket
 import stat
 import subprocess
+import tarfile
 import tempfile
 import time
 from pathlib import Path
@@ -29,7 +31,9 @@ PORTS = {"database": 5432, "pgadmin": 5050, "doshka_web_api": 4000, "doshka_web_
 APP_IMAGES = tuple(f"{PROJECT}-{service}:latest" for service in ("doshka_web_api", "doshka_web_client"))
 MIGRATION_IMAGE = PROJECT + "-migration:latest"
 SOURCE = Path("webApi/src/migrations/1772654285985-InitSchema.ts")
-COMPILED = "/app/webApi/dist/migrations/1772654285985-InitSchema.js"
+MIGRATION_DIR = "/app/webApi/dist/migrations"
+COMPILED = "1772654285985-InitSchema.js"
+TRUSTED_SQL = Path(__file__).resolve().with_name("sql")
 SECRET_FILES = {"database": "local_database_admin", "pgadmin": "local_pgadmin_password",
                 "doshka_web_api": "local_runtime_config"}
 KEYS = {"admin", "migration", "runtime", "pgadmin", "accessSigning", "refreshSigning"}
@@ -74,6 +78,29 @@ def terminal_read(fd, length, timeout):
         raise
 
 
+def compiled_digest(archive):
+    """Hash the expected regular file without extracting or running image contents."""
+    expected_files = {COMPILED, COMPILED + ".map", COMPILED.removesuffix(".js") + ".d.ts"}
+    seen = set()
+    checksum = None
+    try:
+        with tarfile.open(fileobj=io.BytesIO(archive), mode="r:") as files:
+            for member in files:
+                name = member.name.removeprefix("./")
+                if member.isdir() and name in (".", "migrations"):
+                    continue
+                name = name.removeprefix("migrations/")
+                require(member.isfile() and name in expected_files and name not in seen,
+                        "Unexpected file in the compiled Migration directory.")
+                seen.add(name)
+                if name == COMPILED:
+                    checksum = hashlib.sha256(files.extractfile(member).read()).hexdigest()
+    except (tarfile.TarError, EOFError, OSError):
+        raise Denied("Compiled Migration archive could not be verified.") from None
+    require(checksum is not None, "Expected compiled Migration file is missing.")
+    return checksum
+
+
 class Scenario:
     def __init__(self, root, home, scope):
         self.root, self.home, self.scope = root, home, scope
@@ -91,12 +118,20 @@ class Scenario:
         self.report = []
         self.approved_artifact = None
         self.deadline = time.monotonic() + 22 * 60
+        self.prompt_deadline = None
 
     def scan(self, data, allowed=()):
         require(not any(value.encode() in data for key, value in self.credentials.items() if key not in allowed),
                 "A synthetic credential crossed its expected delivery boundary.")
 
-    def command(self, label, args, timeout=20, data=None, bindings=None, allowed=(), probe=False):
+    def remaining(self, limit):
+        deadline = min(self.deadline, self.prompt_deadline or self.deadline)
+        remaining = min(limit, deadline - time.monotonic())
+        require(remaining > 0, "Local integration deadline expired.")
+        return remaining
+
+    def command(self, label, args, timeout=20, data=None, bindings=None, allowed=(), probe=False, binary=False):
+        command_deadline = time.monotonic() + self.remaining(timeout)
         with tempfile.TemporaryFile(dir=self.home) as output, tempfile.TemporaryFile(dir=self.home) as errors:
             child = subprocess.Popen(
                 args, cwd=self.root, env={**self.env, **(bindings or {})}, start_new_session=True,
@@ -104,9 +139,12 @@ class Scenario:
                 stdout=output, stderr=errors,
             )
             try:
-                child.communicate(data, timeout=min(timeout, max(0, self.deadline - time.monotonic())))
+                child.communicate(data, timeout=max(0, command_deadline - time.monotonic()))
             except subprocess.TimeoutExpired:
-                os.killpg(child.pid, signal.SIGKILL)
+                try:
+                    os.killpg(child.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
                 child.wait()
                 raise Denied(f"{label} timed out.") from None
             require(output.tell() + errors.tell() <= 8 * 1024 * 1024, f"{label} exceeded the diagnostic limit.")
@@ -116,7 +154,9 @@ class Scenario:
             raw = output.read()
         self.scan(raw, allowed)
         require(probe or child.returncode == 0, f"{label} failed. Inspect the reviewed fixture and runner prerequisites.")
-        return raw.decode().strip() if child.returncode == 0 else None
+        if child.returncode != 0:
+            return None
+        return raw if binary else raw.decode().strip()
 
     def docker(self, label, *args, **options):
         return self.command(label, ["docker", "--host", SOCKET, *args], **options)
@@ -253,22 +293,30 @@ class Scenario:
         )
 
     def schema(self):
-        sql = (self.root / "infrastructure/postgres/local-schema-state.sql").read_text()
+        sql = (TRUSTED_SQL / "local-schema-state.sql").read_text()
         return json.loads(self.database(sql + "\n\\echo :schema_result"))
 
     def artifact(self):
         image = self.images().get(MIGRATION_IMAGE)
         require(matches("sha256:" + DIGEST, image), "Initial Migration image is unavailable.")
-        args = ("run", "--rm", "--pull", "never", "--read-only", "--network", "none")
-        compiled = self.docker("Compiled Migration digest", *args, "--entrypoint", "sha256sum", image, COMPILED)
-        compiled_digest = compiled.split()[0]
-        manifest = json.loads(self.docker(
-            "Compiled Migration manifest", *args, "--entrypoint", "node", "-e", "APP_ENV=local", image,
-            "/app/webApi/dist/infrastructure/config/migration-cli.js", "--local-manifest",
-        ))
-        require(manifest == [{"name": INITIAL, "sha256": compiled_digest}] and matches(DIGEST, compiled_digest),
-                "Compiled Migration manifest differs from the reviewed initial batch.")
-        return image, manifest
+        self.target()
+        image_info = json.loads(self.docker("Migration image description", "image", "inspect", image))[0]
+        require(image_info["Id"] == image and not image_info["Config"].get("Volumes"),
+                "Migration image identity changed or declares unexpected volumes.")
+        container = self.docker("Create stopped Migration inspection container", "create", "--pull", "never",
+                                "--network", "none", "--read-only", "--entrypoint", "/ci-inspection-only", image)
+        require(matches(r"[0-9a-f]{64}", container), "Migration inspection container identity is invalid.")
+        try:
+            info = json.loads(self.docker("Inspect stopped Migration inspection container", "inspect", container))[0]
+            require(info["Id"] == container and info["Image"] == image and info["State"]["Status"] == "created"
+                    and not info["Mounts"], "Migration inspection container has unexpected state or mounts.")
+            archive = self.docker("Read compiled Migration files as an archive",
+                                  "cp", f"{container}:{MIGRATION_DIR}/.", "-", binary=True)
+            checksum = compiled_digest(archive)
+        finally:
+            self.target()
+            self.docker("Remove stopped Migration inspection container", "rm", container)
+        return image, [{"name": INITIAL, "sha256": checksum}]
 
     def observe(self, phase):
         self.record()
@@ -311,6 +359,7 @@ class Scenario:
                 finally:
                     os._exit(127)
             try:
+                os.set_blocking(fd, False)
                 for phase, wait in zip(phases, (270, 650, 90)):
                     require(select.select([fd], [], [], min(wait, max(0, self.deadline - time.monotonic())))[0],
                             "Local setup did not reach its expected approval phase.")
@@ -321,18 +370,26 @@ class Scenario:
                         observations.append(observed)
                         return observed
 
-                    reply = relay.reply(phase, fd, observe)
-                    if phase == "migrate":
-                        self.approved_artifact = (observations[-1]["image"], observations[-1]["manifest"])
-                    os.write(fd, reply[:-1] + b"\r")
-                    # Node readline's dumb TTY echoes the confirmation, then CR + CRLF.
-                    expected = reply[:-1] + b"\r\r\n"
-                    offset = 0
-                    while offset < len(expected):
-                        chunk = terminal_read(fd, len(expected) - offset, 3)
-                        require(chunk and expected[offset:offset + len(chunk)] == chunk,
-                                "Unexpected Local terminal output after confirmation.")
-                        offset += len(chunk)
+                    self.prompt_deadline = min(self.deadline, time.monotonic() + 30)
+                    try:
+                        reply = relay.reply(phase, fd, observe, deadline=self.prompt_deadline)
+                        if phase == "migrate":
+                            self.approved_artifact = (observations[-1]["image"], observations[-1]["manifest"])
+                        require(select.select([], [fd], [], self.remaining(30))[1],
+                                "Timed out sending the Local terminal confirmation.")
+                        require(os.write(fd, reply[:-1] + b"\r") == len(reply),
+                                "Local terminal confirmation was incomplete.")
+                        # Node readline's dumb TTY echoes the confirmation, then CR + CRLF.
+                        expected = reply[:-1] + b"\r\r\n"
+                        offset = 0
+                        while offset < len(expected):
+                            chunk = terminal_read(fd, len(expected) - offset, self.remaining(30))
+                            require(chunk and expected[offset:offset + len(chunk)] == chunk,
+                                    "Unexpected Local terminal output after confirmation.")
+                            offset += len(chunk)
+                        self.remaining(30)
+                    finally:
+                        self.prompt_deadline = None
                 require(terminal_read(fd, 1, min(120, max(0, self.deadline - time.monotonic()))) == b"",
                         "Unexpected additional Local setup prompt or diagnostic.")
                 until = time.monotonic() + 3
@@ -500,11 +557,11 @@ print(json.dumps([[r['id'], r['name'], r['host'], r['port'], r['maintenance_db']
         private_write(self.root / "webApi/.env.backend", self.runtime_config())
         self.npm("db:start", timeout=240)
         retry(lambda: self.database("SELECT 1;", probe=True) == "1", 60, "Manual PostgreSQL fixture did not start.")
-        inventory = (self.root / "infrastructure/postgres/local-inventory.sql").read_text()
+        inventory = (TRUSTED_SQL / "local-inventory.sql").read_text()
         before = self.database(inventory + "\n\\echo :catalog_state :catalog_cluster")
         fresh, cluster = before.split()
         require(fresh == "fresh" and matches(r"[0-9]+", cluster), "Manual fixture catalog is not fresh.")
-        provision = (self.root / "infrastructure/postgres/local-provision.sql").read_text()
+        provision = (TRUSTED_SQL / "local-provision.sql").read_text()
         keys = self.credentials
         fresh_check = (
             inventory + f"\nSELECT 1 / ((:'catalog_state' = 'fresh' AND :'catalog_cluster' = '{cluster}')::integer) "
@@ -533,8 +590,8 @@ print(json.dumps([[r['id'], r['name'], r['host'], r['port'], r['maintenance_db']
         checked = self.schema_scope("grant-runtime", self.target(), volumes, containers)
         require(checked["cluster"] == cluster and checked["volume"] == scope["volume"],
                 "Manual fixture target changed before Runtime grants.")
-        grant = (self.root / "infrastructure/postgres/local-runtime-grants.sql").read_text()
-        state_sql = (self.root / "infrastructure/postgres/local-schema-state.sql").read_text()
+        grant = (TRUSTED_SQL / "local-runtime-grants.sql").read_text()
+        state_sql = (TRUSTED_SQL / "local-schema-state.sql").read_text()
         check = (
             state_sql + f"\nSELECT 1 / ((:'schema_result'::jsonb->>'cluster' = '{cluster}' "
             "AND :'schema_result'::jsonb->>'state' = 'grants-pending')::integer) AS verified\n\\gset ci_\n"
@@ -556,12 +613,18 @@ print(json.dumps([[r['id'], r['name'], r['host'], r['port'], r['maintenance_db']
             ))
 
         retry(ready, 90, "Application HTTP readiness failed.")
-        if signup:
-            body = {"firstName": "Local", "lastName": "CI", "email": "local-ci@example.invalid",
-                    "password": "Disposable-Local-123!", "confirmPassword": "Disposable-Local-123!"}
-            require(self.http("doshka_web_api", "/api/auth/signup", body, 201), "Database-backed API signup failed.")
-        require(self.database("""SELECT count(*) FROM public."user" WHERE email = 'local-ci@example.invalid';""",
-                              key="runtime") == "1", "Synthetic account did not persist in PostgreSQL.")
+        email = "local-ci@example.invalid" if signup else "local-ci-warm@example.invalid"
+        body = {"firstName": "Local", "lastName": "CI", "email": email,
+                "password": "Disposable-Local-123!", "confirmPassword": "Disposable-Local-123!"}
+        require(self.http("doshka_web_api", "/api/auth/signup", body, 201), "Database-backed API signup failed.")
+        records = self.database(
+            """SELECT email FROM public."user"
+               WHERE email IN ('local-ci@example.invalid', 'local-ci-warm@example.invalid');""",
+            key="runtime",
+        ).splitlines()
+        expected = {"local-ci@example.invalid", email}
+        require(len(records) == len(expected) and set(records) == expected,
+                "Expected cold and warm API records were not retained in PostgreSQL.")
         self.report.append(f"{label} startup: command {elapsed:.1f}s, readiness {time.monotonic() - started:.1f}s.")
 
     def verify_no_image_changes(self, since_ns):
@@ -610,6 +673,10 @@ print(json.dumps([[r['id'], r['name'], r['host'], r['port'], r['maintenance_db']
             require(set(self.owned_volumes) == set(VOLUMES), "Managed setup did not retain both volumes.")
             credentials = self.record()
             self.verify_bindings(False)
+            self.report.append(
+                "Managed credential checks sampled service mounts, running-service diagnostics, Compose, "
+                "build inputs, and available image metadata. Transient Migration exposure and saved layers remain open."
+            )
             self.npm("setup", *(("--", "--provision-only") if not ready else ()))
             require(credentials == self.record() and self.database_checks(ready) == cluster
                     and self.pgadmin() == registration, "Repeated setup changed credentials, catalog, or registration.")
@@ -695,6 +762,6 @@ def main():
                 summary.write("\n## Local integration results\n\n")
                 for line in scenario.report:
                     summary.write(f"- {line}\n")
-    except (Denied, OSError, subprocess.SubprocessError, ValueError, KeyError, IndexError, TypeError) as error:
+    except (Denied, OSError, subprocess.SubprocessError, ValueError, KeyError, IndexError, TypeError, AttributeError) as error:
         print(str(error) if isinstance(error, Denied) else "Local integration failed during a runner or fixture check.")
         raise SystemExit(1) from None
