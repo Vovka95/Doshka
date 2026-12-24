@@ -227,6 +227,7 @@ test('managed Compose mounts each credential only for its intended consumer', ()
         HOME: process.env.HOME, PATH: process.env.PATH,
         FRONTEND_PORT: '5173', PORT: '4000', DATABASE_PORT: '5432', PGADMIN_PORT: '5050',
         DATABASE_NAME: 'doshka_local', DATABASE_USERNAME: 'doshka_admin', PGADMIN_EMAIL: 'pgadmin@example.com',
+        DOSHKA_LOCAL_INSTALLATION_ID: 'fixture-managed-installation',
     };
     function compose(overlays, bindings) {
         const output = execFileSync('docker', [
@@ -252,8 +253,13 @@ test('managed Compose mounts each credential only for its intended consumer', ()
         doshka_web_client: [], pgadmin: ['local_pgadmin_password'],
     });
     assert.equal(managed.services.database.environment.POSTGRES_PASSWORD, undefined);
+    assert.equal(managed.services.database.environment.POSTGRES_HOST_AUTH_METHOD, 'scram-sha-256');
     assert.equal(managed.services.pgadmin.environment.PGADMIN_DEFAULT_PASSWORD, undefined);
     assert.equal(managed.services.pgadmin.volumes.some(({ target }) => target === '/pgadmin4/pgpass'), false);
+    assert.equal(managed.services.pgadmin.environment.PGADMIN_SERVER_JSON_FILE, '/pgadmin4/local-servers.json');
+    assert.equal(managed.services.pgadmin.environment.PGADMIN_REPLACE_SERVERS_ON_STARTUP, undefined);
+    assert.equal(managed.volumes.db_data.labels['com.doshka.local.installation'], 'fixture-managed-installation');
+    assert.equal(managed.volumes.pgadmin_data.labels['com.doshka.local.installation'], 'fixture-managed-installation');
     assert.equal(managed.services.doshka_web_api.environment.DOSHKA_MANAGED_RUNTIME, 'true');
     for (const service of Object.values(managed.services)) {
         assert.equal(service.build?.secrets, undefined);

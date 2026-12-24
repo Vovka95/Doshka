@@ -1,0 +1,331 @@
+const { spawnSync } = require('node:child_process');
+const { readFileSync } = require('node:fs');
+const { isIPv4 } = require('node:net');
+const { join } = require('node:path');
+const { createInterface } = require('node:readline/promises');
+const { setTimeout: delay } = require('node:timers/promises');
+const { withProvisioningRecord } = require('./local-managed-config.cjs');
+
+const label = 'com.doshka.local.installation';
+const databaseRole = 'doshka_runtime';
+const migrationRole = 'doshka_migration';
+const composeFiles = ['infrastructure/docker-compose.yml', 'infrastructure/docker-compose.managed.yml'];
+const terminalStates = ['created', 'exited', 'running'];
+const preflightFailure = 'Local resources could not be verified. Keep all volumes and use the operator recovery procedure.';
+
+function pgAdminPreset(admin, database) {
+    return JSON.stringify({ Servers: { 1: {
+        Name: 'doshka_db',
+        Group: 'Servers',
+        Host: 'database',
+        Port: 5432,
+        MaintenanceDB: database,
+        Username: admin,
+        SSLMode: 'disable',
+    } } });
+}
+
+async function approve(target, record, resources, inventory) {
+    if (!process.stdin.isTTY || !process.stderr.isTTY) {
+        throw new Error('Provisioning requires an interactive terminal and explicit operator confirmation.');
+    }
+    const phrase = `provision ${record.id}`;
+    console.error(`Local target: ${target.context} (${target.endpoint}), daemon ${target.daemon}, project ${record.project}, database ${record.database}.`);
+    console.error(`PostgreSQL cluster: ${inventory?.cluster ?? 'not yet identified'}; resources: ${resources.containers.database ? 'existing managed database' : 'database container absent'}, ${resources.containers.pgadmin ? 'existing managed pgAdmin' : 'pgAdmin container absent'}.`);
+    console.error('Setup may initialize PostgreSQL and pgAdmin, create restricted roles and prepare uuid-ossp and grants. It will not apply application migrations.');
+    const terminal = createInterface({ input: process.stdin, output: process.stderr });
+    try {
+        const answer = await terminal.question(`Type "${phrase}" to approve: `);
+        if (answer !== phrase) throw new Error('Local provisioning cancelled.');
+    } finally {
+        terminal.close();
+    }
+}
+
+async function provision({ target, resources, inventory, approve, ensure, apply, auth, ready, assertTarget }, managed) {
+    const { settings, record, intent, cluster } = managed;
+    const initial = resources();
+    const authorized = intent.read();
+    const savedCluster = cluster.read();
+    const [pinnedId, pinnedVolume, ...extra] = savedCluster?.split('\n') ?? [];
+    let pinned = pinnedId;
+    if ((authorized !== undefined && authorized !== record.id)
+        || (savedCluster !== undefined && (!/^\d+$/.test(pinned) || !authorized
+            || !pinnedVolume || pinnedVolume !== initial.volumes.db_data || extra.length))
+        || (!authorized && initial.present)
+        || (initial.containers.pgadmin && !pinned)) {
+        throw new Error(preflightFailure);
+    }
+
+    function checkCluster(snapshot, status) {
+        if (!snapshot.volumes.db_data || status.admin !== settings.DATABASE_USERNAME
+            || status.state === 'unknown' || (pinned && status.cluster !== pinned)
+            || (pinnedVolume && snapshot.volumes.db_data !== pinnedVolume)
+            || (!pinned && status.state !== 'fresh')) {
+            throw new Error('Local PostgreSQL identity or catalog state is unexpected. No repair was attempted.');
+        }
+    }
+
+    let status;
+    if (initial.containers.database?.state === 'running') {
+        status = await inventory(initial);
+        checkCluster(initial, status);
+        if (status.state === 'provisioned') await auth(initial);
+        if (status.state === 'provisioned' && initial.containers.pgadmin?.state === 'running') {
+            await ready(initial);
+            return;
+        }
+    }
+
+    await approve(target, record, initial, status);
+    assertTarget();
+    if (JSON.stringify(resources()) !== JSON.stringify(initial)) {
+        throw new Error('Local resources changed after confirmation. Review the new state and rerun setup.');
+    }
+    if (!authorized) intent.write(record.id);
+
+    const startDatabase = initial.containers.database?.state !== 'running';
+    if (startDatabase) {
+        console.log('Starting managed Local PostgreSQL only.');
+        ensure('database', initial.containers.database, status?.admin);
+    }
+    const priorStatus = status;
+    status = await inventory(resources(), startDatabase);
+    const database = resources();
+    checkCluster(database, status);
+    if (priorStatus && JSON.stringify(status) !== JSON.stringify(priorStatus)) {
+        throw new Error('Local PostgreSQL changed after confirmation. Review the new state and rerun setup.');
+    }
+    if (status.state === 'fresh' && database.containers.pgadmin) throw new Error(preflightFailure);
+    if (!pinned) {
+        cluster.write(status.cluster + '\n' + database.volumes.db_data);
+        pinned = status.cluster;
+    }
+    if (status.state === 'fresh') {
+        assertTarget();
+        const current = resources();
+        if (JSON.stringify(current) !== JSON.stringify(database)) {
+            throw new Error('Local resources changed before provisioning. Review the new state and rerun setup.');
+        }
+        console.log('Preparing restricted PostgreSQL roles, extension, and grants.');
+        apply(database, status);
+        status = await inventory(database);
+        checkCluster(database, status);
+    }
+    if (status.state !== 'provisioned') throw new Error('Local PostgreSQL prerequisites could not be verified.');
+    await auth(database);
+
+    if (database.containers.pgadmin?.state !== 'running') {
+        assertTarget();
+        if (JSON.stringify(resources()) !== JSON.stringify(database)) {
+            throw new Error('Local resources changed before pgAdmin startup. Review the new state and rerun setup.');
+        }
+        console.log('Starting managed Local pgAdmin without replacing saved registrations.');
+        ensure('pgadmin', database.containers.pgadmin, status.admin);
+    }
+    await ready(resources());
+}
+
+function dockerProvisioning({ root, project, env, target, readTarget }, { settings, record, verify }) {
+    const endpointEnvironment = { ...env };
+    delete endpointEnvironment.DOCKER_CONTEXT;
+    const inventorySql = readFileSync(join(root, 'infrastructure/postgres/local-inventory.sql'), 'utf8');
+    const grantSql = readFileSync(join(root, 'infrastructure/postgres/local-provision.sql'), 'utf8');
+    const volumes = ['db_data', 'pgadmin_data'];
+    const networkName = project + '_default';
+    const fail = (message) => new Error(message);
+    function docker(args, message, { bindings = {}, input, timeout = 5000 } = {}) {
+        const result = spawnSync('docker', ['--host', target.endpoint, ...args], {
+            cwd: root,
+            env: { ...endpointEnvironment, ...bindings },
+            input,
+            encoding: 'utf8',
+            timeout,
+            stdio: ['pipe', 'pipe', 'ignore'],
+        });
+        if (result.error || result.status !== 0) throw fail(message);
+        return result.stdout.trim();
+    }
+    const metadata = (args) => docker(args, preflightFailure);
+
+    function resources() {
+        const expected = `${project}|${record.id}`;
+        const installations = '{{index .Labels "com.docker.compose.project"}}|{{index .Labels "' + label + '"}}';
+        const networkNames = metadata(['network', 'ls', '--format', '{{.Name}}']).split('\n');
+        const network = networkNames.includes(networkName)
+            ? metadata(['network', 'inspect', networkName, '--format', '{{.Id}}|' + installations])
+            : undefined;
+        if (network && !network.endsWith('|' + expected)) throw fail(preflightFailure);
+
+        const volumeNames = metadata(['volume', 'ls', '--format', '{{.Name}}']).split('\n');
+        const volumeInfo = Object.fromEntries(volumes.map((volume) => {
+            const name = `${project}_${volume}`;
+            if (!volumeNames.includes(name)) return [volume, undefined];
+            const identity = metadata(['volume', 'inspect', name, '--format',
+                '{{.CreatedAt}}|{{.Driver}}|{{index .Labels "com.docker.compose.volume"}}|' + installations]);
+            if (!/^\d{4}-\d{2}-\d{2}T/.test(identity) || !identity.endsWith(`|local|${volume}|${expected}`)) {
+                throw fail(preflightFailure);
+            }
+            return [volume, identity];
+        }));
+
+        const containers = {};
+        const fields = '{{.ID}}|{{.Names}}|{{.State}}|{{.Label "com.docker.compose.project"}}|{{.Label "com.docker.compose.service"}}|{{.Label "' + label + '"}}';
+        const rows = metadata(['ps', '-a', '--no-trunc', '--format', fields]).split('\n').filter(Boolean);
+        for (const [id, name, state, owner, service, installation] of rows.map((row) => row.split('|'))) {
+            if (owner !== project && !['database', 'pgadmin'].some((role) => name === `${project}-${role}-1`)) continue;
+            const volume = { database: 'db_data', pgadmin: 'pgadmin_data' }[service];
+            const mountPath = { database: '/var/lib/postgresql/data', pgadmin: '/var/lib/pgadmin' }[service];
+            if (!volume || owner !== project || installation !== record.id || containers[service]
+                || !/^[0-9a-f]{64}$/.test(id) || name !== `${project}-${service}-1`
+                || !terminalStates.includes(state) || !volumeInfo[volume] || !network) {
+                throw fail(preflightFailure);
+            }
+            const image = metadata(['inspect', id, '--format', '{{.Config.Image}}']);
+            const expectedImages = service === 'database' ? ['postgres:16'] : ['dpage/pgadmin4', 'dpage/pgadmin4:latest'];
+            if (!expectedImages.includes(image)) throw fail(preflightFailure);
+            const mounts = JSON.parse(metadata(['inspect', id, '--format', '{{json .Mounts}}']));
+            const mounted = mounts.filter((mount) => mount.Destination === mountPath);
+            if (mounted.length !== 1 || mounted[0].Type !== 'volume' || mounted[0].Name !== `${project}_${volume}`) {
+                throw fail(preflightFailure);
+            }
+            const networks = JSON.parse(metadata(['inspect', id, '--format', '{{json .NetworkSettings.Networks}}']));
+            const attached = networks[networkName];
+            const port = service === 'database' ? '5432/tcp' : '80/tcp';
+            const expectedPort = service === 'database' ? settings.DATABASE_PORT : settings.PGADMIN_PORT;
+            const ports = JSON.parse(metadata(['inspect', id, '--format', '{{json .HostConfig.PortBindings}}']));
+            const binding = ports?.[port];
+            if (Object.keys(networks).some((name) => name !== networkName)
+                || (state === 'running' && (attached?.NetworkID !== network.split('|')[0] || !isIPv4(attached?.IPAddress ?? '')))
+                || binding?.length !== 1 || binding[0].HostIp !== '127.0.0.1' || binding[0].HostPort !== expectedPort) {
+                throw fail(preflightFailure);
+            }
+            containers[service] = { id, state, address: attached?.IPAddress };
+        }
+        return {
+            network, volumes: volumeInfo, containers,
+            present: Boolean(network || Object.values(volumeInfo).some(Boolean) || Object.keys(containers).length),
+        };
+    }
+
+    function assertTarget() {
+        if (JSON.stringify(readTarget()) !== JSON.stringify(target)) {
+            throw fail('Docker context or daemon changed. Stop and verify the intended Local target.');
+        }
+        verify();
+    }
+
+    function psql(snapshot, user, password, sql, extraInput = '', variables = {}, timeout = 8000) {
+        const container = snapshot.containers.database;
+        if (!container || container.state !== 'running' || !isIPv4(container.address)) {
+            throw fail('Managed PostgreSQL is not running on the verified Local network.');
+        }
+        const args = ['exec', '-i', container.id, 'sh', '-ec', [
+            'set +x',
+            'IFS= read -r PGPASSWORD',
+            'export PGPASSWORD PGSSLMODE=disable PGCONNECT_TIMEOUT=3',
+            'umask 077',
+            'script=$(mktemp)',
+            'trap \'rm -f "$script"\' EXIT',
+            'printf "%s\\n" "$1" > "$script"',
+            'shift',
+            'psql -X -w -qAt -v ON_ERROR_STOP=1 -v ECHO=none -f "$script" "$@"',
+        ].join('\n'), 'local-provision', sql, '-h', 'database', '-p', '5432', '-d', record.database, '-U', user,
+        '-v', `local_admin=${settings.DATABASE_USERNAME}`, '-v', `local_address=${container.address}`,
+        ...Object.entries(variables).flatMap(([key, value]) => ['-v', `${key}=${value}`])];
+        return docker(args, 'A Local PostgreSQL check failed. Verify the target, credentials, and catalog state before retrying.',
+            { input: password + '\n' + extraInput, timeout });
+    }
+
+    async function inventory(snapshot, wait = false) {
+        const until = Date.now() + 30000;
+        for (;;) {
+            let output;
+            try {
+                output = psql(snapshot, settings.DATABASE_USERNAME, record.credentials.admin,
+                    'BEGIN READ ONLY;\n' + inventorySql + '\n\\echo :catalog_state :catalog_cluster :catalog_admin\nROLLBACK;');
+            } catch (error) {
+                if (!wait || Date.now() >= until) throw error;
+                await delay(500);
+                continue;
+            }
+            const [state, cluster, admin] = output.split(' ');
+            if (!['fresh', 'provisioned', 'unknown'].includes(state) || !/^\d+$/.test(cluster) || admin !== settings.DATABASE_USERNAME) {
+                throw fail('Local PostgreSQL inventory was incomplete. Stop and verify the target.');
+            }
+            return { state, cluster, admin };
+        }
+    }
+
+    function apply(snapshot, { cluster, admin }) {
+        const sql = [
+            "BEGIN; SET LOCAL lock_timeout = '5s'; SET LOCAL statement_timeout = '15s';",
+            'DO $$ BEGIN IF NOT pg_try_advisory_xact_lock(1146049352, 1) THEN RAISE EXCEPTION \'Local schema operation already running\'; END IF; END $$;',
+            inventorySql,
+            "SELECT 1 / ((:'catalog_state' = 'fresh' AND :'catalog_cluster' = :'expected_cluster')::integer) AS verified",
+            '\\gset provision_',
+            grantSql,
+            inventorySql,
+            "SELECT 1 / ((:'catalog_state' = 'provisioned' AND :'catalog_cluster' = :'expected_cluster')::integer) AS verified",
+            '\\gset provision_',
+            'COMMIT;',
+        ].join('\n');
+        const { runtime, migration } = record.credentials;
+        psql(snapshot, admin, record.credentials.admin, sql, `${runtime}\n${runtime}\n${migration}\n${migration}\n`,
+            { expected_cluster: cluster }, 30000);
+    }
+
+    function auth(snapshot) {
+        for (const [user, password] of [[databaseRole, record.credentials.runtime], [migrationRole, record.credentials.migration]]) {
+            const sql = "BEGIN READ ONLY; SELECT current_database(), current_user, host(inet_server_addr()), public.uuid_generate_v4() IS NOT NULL; ROLLBACK;";
+            if (psql(snapshot, user, password, sql) !== `${record.database}|${user}|${snapshot.containers.database.address}|t`) {
+                throw fail('A restricted Local login or UUID permission did not match the approved target.');
+            }
+        }
+    }
+
+    function ensure(service, existing, admin) {
+        const bindings = { ...settings };
+        if (service === 'database') {
+            bindings.DOSHKA_DB_ADMIN_SECRET = record.credentials.admin;
+        } else {
+            bindings.DOSHKA_PGADMIN_SECRET = record.credentials.pgadmin;
+            bindings.DOSHKA_PGADMIN_PRESET = pgAdminPreset(admin, record.database);
+        }
+        const args = ['compose', '--project-name', project, '--env-file', '/dev/null',
+            ...composeFiles.flatMap((file) => ['-f', file])];
+        args.push(...(existing ? ['start', service] : ['up', '-d', '--no-deps', '--no-recreate', '--no-build', '--pull', 'never', service]));
+        docker(args, `Could not start managed ${service}. Verify the cached image, ports, and Local resources.`, { bindings, timeout: 45000 });
+    }
+
+    async function ready(snapshot) {
+        if (snapshot.containers.database?.state !== 'running' || snapshot.containers.pgadmin?.state !== 'running') {
+            throw fail('Managed PostgreSQL and pgAdmin must both be running to finish verification.');
+        }
+        const until = Date.now() + 60000;
+        while (Date.now() < until) {
+            try {
+                const response = await fetch(`http://127.0.0.1:${settings.PGADMIN_PORT}/misc/ping`, {
+                    redirect: 'manual', signal: AbortSignal.timeout(1500),
+                });
+                if (response.ok) return;
+            } catch {}
+            await delay(1000);
+        }
+        throw fail('Managed pgAdmin did not become ready. Preserve its volume and inspect the Local service diagnostics.');
+    }
+
+    return { target, resources, inventory, approve, ensure, apply, auth, ready, assertTarget };
+}
+
+async function provisionLocal({ root, envFile, project, env, readTarget }) {
+    const target = readTarget();
+    await withProvisioningRecord({ root, envFile, project, daemon: target.daemon }, async (managed) => {
+        const operations = dockerProvisioning({ root, project, env, target, readTarget }, managed);
+        await provision(operations, managed);
+    });
+    console.log('PostgreSQL prerequisites and pgAdmin prepared. Initial schema preparation is still required.');
+    return 0;
+}
+
+module.exports = { dockerProvisioning, pgAdminPreset, provision, provisionLocal };

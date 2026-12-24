@@ -4,6 +4,7 @@ const { resolve } = require('node:path');
 const { createInterface } = require('node:readline/promises');
 const { parseEnv } = require('node:util');
 const { doctor } = require('./local-doctor.cjs');
+const { provisionLocal } = require('./local-provision.cjs');
 const { installationKey, reservedBindings, prepareManaged, validateManagedSettings } = require('./local-managed-config.cjs');
 
 const root = resolve(__dirname, '..');
@@ -120,7 +121,7 @@ function validateOverrides() {
     }
 }
 
-function localContext(queryDocker) {
+function localContextDetails(queryDocker) {
     const context = queryDocker(['context', 'show']);
     if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(context)) {
         throw new Error('Could not identify the Docker context.');
@@ -129,7 +130,11 @@ function localContext(queryDocker) {
     if (!endpoint.startsWith('unix:///') || !endpoint.endsWith('.sock')) {
         throw new Error('Local Docker commands require a Docker context with a local Unix socket.');
     }
-    return context;
+    return { context, endpoint };
+}
+
+function localContext(queryDocker) {
+    return localContextDetails(queryDocker).context;
 }
 
 function dockerEnvironment() {
@@ -140,18 +145,24 @@ function dockerEnvironment() {
     );
 }
 
-function setupConfiguration() {
+function setupTarget(env) {
     if (typeof parseEnv !== 'function') {
         throw new Error('Local Docker commands require Node.js with util.parseEnv support.');
     }
-    const env = dockerEnvironment();
-    const context = localContext((args) => run('docker', args, env, true));
+    const { context, endpoint } = localContextDetails((args) => run('docker', args, env, true));
     const query = (args) => run('docker', ['--context', context, ...args], env, true);
     query(['compose', 'version', '--short']);
     const [daemon, os] = query(['info', '--format', '{{.ID}}|{{.OSType}}']).split('|');
     if (!/^[\w:-]+$/.test(daemon) || os !== 'linux') {
         throw new Error('Could not verify a Linux Docker daemon identity for managed Local configuration.');
     }
+    return { context, endpoint, daemon };
+}
+
+function setupConfiguration() {
+    const env = dockerEnvironment();
+    const { context, daemon } = setupTarget(env);
+    const query = (args) => run('docker', ['--context', context, ...args], env, true);
     prepareManaged({
         root, envFile, daemon, project,
         checkFresh() {
@@ -171,8 +182,12 @@ async function main() {
     const [command, ...args] = process.argv.slice(2);
     if (command === 'setup') {
         validateOverrides();
+        if (args.length === 1 && args[0] === '--provision-only') {
+            const env = dockerEnvironment();
+            return provisionLocal({ root, envFile, project, env, readTarget: () => setupTarget(env) });
+        }
         if (args.length !== 1 || args[0] !== '--config-only') {
-            throw new Error('Use npm run docker:setup -- --config-only. Full Local setup is not available yet.');
+            throw new Error('Use npm run docker:setup -- --config-only or --provision-only. Full Local setup is not available yet.');
         }
         return setupConfiguration();
     }

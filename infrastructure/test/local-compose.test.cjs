@@ -33,6 +33,7 @@ function fixture(t) {
     copyFileSync(path.join(__dirname, '..', 'local-compose.cjs'), runner);
     copyFileSync(path.join(__dirname, '..', 'local-doctor.cjs'), path.join(infrastructure, 'local-doctor.cjs'));
     copyFileSync(path.join(__dirname, '..', 'local-managed-config.cjs'), path.join(infrastructure, 'local-managed-config.cjs'));
+    copyFileSync(path.join(__dirname, '..', 'local-provision.cjs'), path.join(infrastructure, 'local-provision.cjs'));
     writeFileSync(envFile, settings);
     writeFileSync(path.join(checkout, 'webApi', '.env.backend'), 'JWT_SECRET=synthetic_backend_canary');
     writeFileSync(path.join(directory, 'docker'), `#!${process.execPath}
@@ -337,6 +338,6 @@ test('config-only setup dispatches only metadata checks and leaves managed start
     assert.equal(build.status, 0, build.stderr);
     const doctor = local.run('doctor', { doctor: {} });
     assert.equal(doctor.status, 0, doctor.stdout);
-    assert.match(doctor.stdout, /Managed configuration is prepared only/);
+    assert.match(doctor.stdout, /Managed configuration is present. Credential record and provisioning state are unverified/);
     assert.doesNotMatch(doctor.stdout, /webApi\/\.env\.backend is absent/);
 });

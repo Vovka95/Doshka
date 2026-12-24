@@ -40,7 +40,7 @@ function inspectSettings(root, envFile, validateSettings, report) {
     }
     report('PASS', 'Infrastructure Local settings and configured ports passed validation.');
     if (managed) {
-        report('INFO', 'Managed configuration is prepared only. Credential record and provisioning state are unverified.');
+        report('INFO', 'Managed configuration is present. Credential record and provisioning state are unverified.');
     }
     return portSettings.map((key) => [key, settings[key]]);
 }

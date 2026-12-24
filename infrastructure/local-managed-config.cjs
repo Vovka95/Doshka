@@ -14,6 +14,7 @@ const reservedBindings = [
     'DOSHKA_DB_ADMIN_SECRET',
     'DOSHKA_PGADMIN_SECRET',
     'DOSHKA_RUNTIME_CONFIG_SECRET',
+    'DOSHKA_PGADMIN_PRESET',
 ];
 const credentialKeys = ['admin', 'migration', 'runtime', 'pgadmin', 'accessSigning', 'refreshSigning'];
 const installationPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -114,7 +115,7 @@ function publishFile(path, contents) {
     }
 }
 
-function readRecord(path) {
+function readProtectedFile(path) {
     const stat = statIfPresent(path);
     if (!stat?.isFile() || stat.uid !== process.getuid() || (stat.mode & 0o777) !== 0o600) {
         throw new Error('Unsafe managed credential file. Expected a regular owner-only file with mode 0600.');
@@ -126,21 +127,73 @@ function readRecord(path) {
             || opened.dev !== stat.dev || opened.ino !== stat.ino) {
             throw new Error('Unsafe managed credential file. Expected a regular owner-only file with mode 0600.');
         }
-        let record;
-        try {
-            record = JSON.parse(readFileSync(fd, 'utf8'));
-        } catch {
-            throw new Error('Managed credential record is incomplete or invalid. Recover it through the operator procedure.');
-        }
-        const values = credentialKeys.map((key) => record?.credentials?.[key]);
-        if (record?.version !== 1 || !installationPattern.test(record.id)
-            || values.some((value) => typeof value !== 'string' || !secretPattern.test(value))
-            || new Set(values).size !== values.length) {
-            throw new Error('Managed credential record is incomplete or invalid. Recover it through the operator procedure.');
-        }
-        return record;
+        return readFileSync(fd, 'utf8');
     } finally {
         closeSync(fd);
+    }
+}
+
+function readRecord(path) {
+    const contents = readProtectedFile(path);
+    let record;
+    try {
+        record = JSON.parse(contents);
+    } catch {
+        throw new Error('Managed credential record is incomplete or invalid. Recover it through the operator procedure.');
+    }
+    const values = credentialKeys.map((key) => record?.credentials?.[key]);
+    if (record?.version !== 1 || !installationPattern.test(record.id)
+        || values.some((value) => typeof value !== 'string' || !secretPattern.test(value))
+        || new Set(values).size !== values.length) {
+        throw new Error('Managed credential record is incomplete or invalid. Recover it through the operator procedure.');
+    }
+    return record;
+}
+
+async function withProvisioningRecord({ root, envFile, daemon, project }, operation) {
+    const settings = readLocalSettings(envFile);
+    if (!settings || !Object.hasOwn(settings, installationKey) || legacyFilesPresent(root)) {
+        throw new Error('Managed configuration is required. Use config-only setup for a fresh target or keep the manual workflow.');
+    }
+    validateManagedSettings(settings);
+    const { checkout, recordPath, lockPath } = identityPaths(root, daemon, project, false);
+    acquireLock(lockPath);
+    try {
+        const record = readRecord(recordPath);
+        verifyRecord(record, checkout, daemon, project, settings[installationKey]);
+        const checkpoint = (name) => {
+            const file = recordPath + '.' + name;
+            return {
+                read: () => statIfPresent(file) ? readProtectedFile(file).trim() : undefined,
+                write: (value) => publishFile(file, value + '\n'),
+            };
+        };
+        return await operation({
+            settings, record,
+            intent: checkpoint('provision-intent'),
+            cluster: checkpoint('cluster-id'),
+            verify() {
+                const current = readLocalSettings(envFile);
+                if (!current || legacyFilesPresent(root)
+                    || JSON.stringify(current) !== JSON.stringify(settings)
+                    || JSON.stringify(readRecord(recordPath)) !== JSON.stringify(record)) {
+                    throw new Error('Managed configuration or credential record changed. Stop and verify the Local installation.');
+                }
+            },
+        });
+    } finally {
+        rmdirSync(lockPath);
+    }
+}
+
+function acquireLock(lockPath) {
+    try {
+        mkdirSync(lockPath, { mode: 0o700 });
+    } catch (error) {
+        if (error.code === 'EEXIST') {
+            throw new Error('Managed setup is locked by another run or a stale lock. Verify the previous run before recovery.');
+        }
+        throw error;
     }
 }
 
@@ -194,14 +247,7 @@ function prepareManaged({ root, envFile, daemon, project, checkFresh }) {
 
     checkFresh();
     const { checkout, store, recordPath, lockPath } = identityPaths(root, daemon, project, true);
-    try {
-        mkdirSync(lockPath, { mode: 0o700 });
-    } catch (error) {
-        if (error.code === 'EEXIST') {
-            throw new Error('Managed setup is locked by another run or a stale lock. Verify the previous run before recovery.');
-        }
-        throw error;
-    }
+    acquireLock(lockPath);
     try {
         if (readLocalSettings(envFile) || legacyFilesPresent(root)) {
             throw new Error('Local configuration appeared concurrently. No existing file was overwritten.');
@@ -267,4 +313,4 @@ function managedBindings(record, purpose) {
     };
 }
 
-module.exports = { installationKey, reservedBindings, managedBindings, prepareManaged, validateManagedSettings };
+module.exports = { installationKey, reservedBindings, managedBindings, prepareManaged, validateManagedSettings, withProvisioningRecord };

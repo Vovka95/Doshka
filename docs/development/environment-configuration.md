@@ -44,6 +44,7 @@ Run the npm commands from the repository root using Docker Compose and a Node.js
 | `npm run docker:ps` / `npm run docker:logs` | Lists services / follows service logs. |
 | `npm run docker:doctor` | Reports Local prerequisite, configuration, and Docker metadata checks. |
 | `npm run docker:setup -- --config-only` | Prepares managed configuration for a verified new installation. It only writes missing configuration and credential files. |
+| `npm run docker:setup -- --provision-only` | Prepares managed PostgreSQL prerequisites and pgAdmin after exact-target confirmation. |
 | `npm run docker:build` / `npm run docker:build:no-cache` | Builds Local application images with the normal cache / with the cache disabled. |
 | `npm run docker:db:start` | Starts just PostgreSQL for separately authorized provisioning. |
 | `npm run docker:db` | Opens `psql` in the `database` service with its configured initialization login and database. Keep SQL within your authorized operation. |
@@ -61,7 +62,7 @@ Resolve each `BLOCKED` item before retrying. A blocked check returns a nonzero e
 
 ### Managed Local setup contract
 
-Run `npm run docker:setup -- --config-only` on a confirmed Local Linux-container daemon with no existing project containers, network, or named volumes. It prepares configuration only. Managed database startup and migrations are gated until provisioning and schema preparation are available. Existing manual installations continue to use `npm run docker:dev` and the [operator provisioning procedure](database-role-provisioning.md#provision-a-fresh-database).
+Run `npm run docker:setup -- --config-only` on a confirmed Local Linux-container daemon with no existing project containers, network, or named volumes. It prepares configuration only. Use `npm run docker:setup -- --provision-only` for managed PostgreSQL and pgAdmin preparation after confirmation. These flags are intermediate setup and recovery steps. The intended first-run workflow is `npm run docker:setup` followed by `npm run docker:dev` once initial schema preparation is available. Managed full-stack startup and migrations remain gated. Existing manual installations continue to use `npm run docker:dev` and the [operator provisioning procedure](database-role-provisioning.md#provision-a-fresh-database).
 
 - The managed store uses owner-only per-user files under `$HOME/.doshka/local`, outside the checkout. The record is keyed by the daemon and Compose project and contains a random installation ID bound to the checkout and Local database. The ignored infrastructure file contains the ID and non-secret settings. Use the Linux filesystem inside WSL 2 with Docker Desktop Linux containers. Permission-protected files are approved for Local-only credentials without mandatory encryption at rest. Existing files and credentials are never silently overwritten or rotated.
 - [Managed Compose bindings](../../infrastructure/docker-compose.managed.yml) scope Admin and pgAdmin bootstrap secrets to their respective services and the fixed managed Runtime file to the Backend. The Migration credential is separate and reserved for the one-shot process. Managed build commands use the common Compose file and a restricted Docker environment without managed credentials. Keep credential values out of logs, tracked files, process arguments, and build inputs.
@@ -69,6 +70,14 @@ Run `npm run docker:setup -- --config-only` on a confirmed Local Linux-container
 - Setup may invoke the existing one-shot Migration service after separate, explicit operator confirmation of the exact Local target and reviewed migration batch. The approved manifest must correspond to the same built artifact that executes the migration. The standalone Migration command remains available. Routine `docker:dev` startup never runs migrations.
 
 If publishing the checkout configuration was interrupted after the private record was created, rerun config-only setup on the same verified empty daemon and project to reuse the record. Setup checks for an unresolved record for the checkout before creating one and stops if that record belongs to a different Docker target. A shared lock serializes record discovery and publication across targets. For a missing or damaged record, unsafe permissions, a mismatched installation, or a lock that persists after confirming no setup is running, stop and use the [operator recovery procedure](database-role-provisioning.md#recover-from-a-failed-transition). Preserve the remaining files and volumes while the owner reviews the state. Do not recreate credentials from an incomplete record or clear a lock while another setup may be running.
+
+### Prepare managed PostgreSQL and pgAdmin
+
+With the approved PostgreSQL and pgAdmin images already available, run `npm run docker:setup -- --provision-only` from a terminal. Review the context, socket, daemon, installation, database, and proposed operations before confirming. Setup verifies that the managed volume and cluster match the recorded identity, then checks the catalog and prepares only missing prerequisites on a verified fresh cluster. It starts PostgreSQL and pgAdmin only. A completed run reports **PostgreSQL prerequisites and pgAdmin prepared** while the application schema is still pending.
+
+On a recognized retry, setup verifies the previous phase from Docker metadata and database catalogs. It does not reapply verified role changes or replace existing pgAdmin registrations. A first-launch pgAdmin preset uses the administrator identity PostgreSQL reported. It contains no password and does not import a password file. Credential errors, changed ownership, unexpected grants, or uncertain catalog state require the [operator recovery procedure](database-role-provisioning.md#recover-from-a-failed-transition).
+
+Plaintext passwords reach PostgreSQL clients through a private input stream. The provisioning SQL is supplied separately, and psql's password command sends a verifier to PostgreSQL. Docker inspection of ordinary container configuration shows secret paths and identifiers. Local Docker daemon administrators, root, and authorized processes with access to the consuming container or its memory can still access credential material. Use only a trusted Local daemon and avoid raw process, secret-mount, or credential-store dumps.
 
 ### Use pgAdmin with a custom PostgreSQL username
 
