@@ -10,3 +10,16 @@ services:
                 MIGRATION_DATABASE_URL="$$(cat /run/secrets/migration_database_url)"
                 export MIGRATION_DATABASE_URL
                 exec node dist/infrastructure/config/migration-cli.js --approved-local-batch
+
+networks:
+    default:
+        labels:
+            com.doshka.local.installation: ${DOSHKA_LOCAL_INSTALLATION_ID:?required}
+
+volumes:
+    db_data:
+        labels:
+            com.doshka.local.installation: ${DOSHKA_LOCAL_INSTALLATION_ID:?required}
+    pgadmin_data:
+        labels:
+            com.doshka.local.installation: ${DOSHKA_LOCAL_INSTALLATION_ID:?required}

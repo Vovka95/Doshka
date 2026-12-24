@@ -217,7 +217,7 @@ test('missing records and stale setup locks fail closed', async (t) => {
     assert.ok(!existsSync(local.config) && !existsSync(record));
 });
 
-test('managed Compose mounts each credential only for its intended consumer', () => {
+test('managed Compose isolates credentials and preserves resource definitions during initial migration', () => {
     const record = {
         database: 'doshka_local',
         credentials: Object.fromEntries(['admin', 'migration', 'runtime', 'pgadmin', 'accessSigning', 'refreshSigning']
@@ -278,4 +278,19 @@ test('managed Compose mounts each credential only for its intended consumer', ()
     assert.deepEqual(Object.keys(migration.secrets), ['migration_database_url']);
     assert.equal(migration.services.doshka_web_api.secrets, undefined);
     assert.equal(migration.services.doshka_web_client.secrets, undefined);
+
+    const initial = compose([
+        'infrastructure/docker-compose.migration.yml',
+        'infrastructure/docker-compose.initial-migration.yml',
+    ], {
+        ...migrationBindings,
+        DOSHKA_LOCAL_MIGRATION_IMAGE: 'sha256:' + 'a'.repeat(64),
+        DOSHKA_LOCAL_MIGRATION_SCOPE: '{}',
+    });
+    assert.equal(managed.networks.default.labels['com.doshka.local.installation'], env.DOSHKA_LOCAL_INSTALLATION_ID);
+    assert.deepEqual(initial.networks, managed.networks);
+    assert.deepEqual(initial.volumes, managed.volumes);
+    for (const resource of [migration.networks.default, migration.volumes.db_data, migration.volumes.pgadmin_data]) {
+        assert.equal(resource.labels?.['com.doshka.local.installation'], undefined);
+    }
 });
