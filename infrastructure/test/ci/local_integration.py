@@ -40,7 +40,7 @@ KEYS = {"admin", "migration", "runtime", "pgadmin", "accessSigning", "refreshSig
 LABEL = "com.doshka.local.installation"
 SETUP_TERMINAL_LIMIT = 4096
 # Exact messages reviewed at candidate a26fc255b59f122f6118ae75731e38b4d80d3e70.
-SETUP_TERMINAL_MESSAGES = {
+SETUP_STDOUT_MESSAGES = {
     b"Starting managed Local PostgreSQL only.": "PostgreSQL startup",
     b"Preparing restricted PostgreSQL roles, extension, and grants.": "PostgreSQL provisioning",
     b"Starting managed Local pgAdmin without replacing saved registrations.": "pgAdmin startup",
@@ -124,17 +124,14 @@ def classify_setup_terminal(fd, deadline):
         return (), True
     lines = bytes(output).split(b"\r\n")
     if lines.pop():
-        return ("incomplete terminal output",), False
+        return ("incomplete terminal output",), True
     errors = []
-    diagnostics = []
     for line in lines:
         if line in SETUP_TERMINAL_ERRORS:
             errors.append(SETUP_TERMINAL_ERRORS[line])
-        elif line in SETUP_TERMINAL_MESSAGES:
-            diagnostics.append(SETUP_TERMINAL_MESSAGES[line])
         else:
-            return ("unrecognized terminal output",), False
-    return tuple(dict.fromkeys(errors + diagnostics)), not errors
+            return ("unrecognized terminal output",), True
+    return tuple(dict.fromkeys(errors)), True
 
 
 def compiled_digest(archive):
@@ -450,7 +447,16 @@ class Scenario:
                     finally:
                         self.prompt_deadline = None
                 until = min(self.deadline, time.monotonic() + 120)
-                categories, terminal_ok = classify_setup_terminal(fd, until)
+                categories, reached_eof = classify_setup_terminal(fd, until)
+                cleanup_signaled = False
+                if not reached_eof:
+                    # The terminal can still belong to a descendant after npm exits.
+                    # Signal the group while the unreaped child still reserves its PID.
+                    try:
+                        os.killpg(pid, signal.SIGKILL)
+                        cleanup_signaled = True
+                    except ProcessLookupError:
+                        pass
                 exit_category = "exit status unavailable"
                 exit_ok = False
                 exit_deadline = min(self.deadline, time.monotonic() + 3)
@@ -460,17 +466,26 @@ class Scenario:
                         pid = None
                         code = os.waitstatus_to_exitcode(status)
                         exit_ok = code == 0
-                        exit_category = ("exit zero" if exit_ok else
-                                         "terminated by signal" if code < 0 else "nonzero exit")
+                        if cleanup_signaled and code == -signal.SIGKILL:
+                            exit_category = "SIGKILL after group cleanup request"
+                        elif code < 0:
+                            exit_category = "terminated by signal"
+                        else:
+                            exit_category = "exit zero" if exit_ok else "nonzero exit"
                         break
                     time.sleep(max(0, min(0.05, exit_deadline - time.monotonic())))
-                require(terminal_ok and exit_ok,
+                require(reached_eof and not categories and exit_ok,
                         "Local setup failed after confirmation (" + ", ".join((*categories, exit_category)) + ").")
                 require(output.tell() <= 8 * 1024 * 1024, "Local setup diagnostic limit exceeded.")
                 output.seek(0)
-                self.scan(output.read(8 * 1024 * 1024 + 1))
-                if categories:
-                    self.report.append("Local setup terminal diagnostics (" + ", ".join(categories) + ").")
+                stdout = output.read(8 * 1024 * 1024 + 1)
+                self.scan(stdout)
+                progress = dict.fromkeys(
+                    SETUP_STDOUT_MESSAGES[line] for line in stdout.split(b"\n")[:-1]
+                    if line in SETUP_STDOUT_MESSAGES
+                )
+                if progress:
+                    self.report.append("Local setup stdout diagnostics (" + ", ".join(progress) + ").")
             finally:
                 if pid is not None:
                     try:
