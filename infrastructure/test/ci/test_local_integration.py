@@ -2,7 +2,10 @@ import hashlib
 import io
 import json
 import os
+import pty
+import select
 import shutil
+import signal
 import tarfile
 import tempfile
 import time
@@ -11,7 +14,10 @@ from pathlib import Path
 from unittest.mock import Mock, call, patch
 
 from local_approval_relay import Denied, PHASES
-from local_integration import APP_IMAGES, COMPILED, MIGRATION_IMAGE, Scenario, VOLUMES, compiled_digest
+from local_integration import (
+    APP_IMAGES, COMPILED, MIGRATION_IMAGE, SETUP_TERMINAL_LIMIT, Scenario, VOLUMES,
+    classify_setup_terminal, compiled_digest,
+)
 
 
 class IntegrationScenarioTest(unittest.TestCase):
@@ -91,9 +97,28 @@ class IntegrationScenarioTest(unittest.TestCase):
     def test_cleanup_refuses_changed_resource_identity(self):
         scenario = self.scenario
         scenario.owned.side_effect = Denied("Volume ownership changed.")
-        with self.assertRaisesRegex(Denied, "Volume ownership changed"):
+        with self.assertRaisesRegex(Denied, r"^Local shutdown ownership verification failed\.$"):
             Scenario.stop(scenario)
         scenario.npm.assert_not_called()
+
+    def test_cleanup_classifies_stop_command_failure(self):
+        scenario = self.scenario
+        scenario.owned.return_value = ({"db_data": "volume"}, {"database": "container"})
+        scenario.npm.side_effect = Denied("synthetic-secret")
+        with self.assertRaisesRegex(Denied, r"^Local shutdown stop command failed\.$"):
+            Scenario.stop(scenario)
+        scenario.npm.assert_called_once_with("stop", timeout=90)
+        scenario.owned.assert_called_once_with()
+
+    def test_cleanup_classifies_post_stop_verification_failure(self):
+        for after in (({}, {}), ({"db_data": "volume"}, {"database": "container"}), OSError("synthetic-secret")):
+            with self.subTest(after=after):
+                scenario = self.scenario
+                scenario.npm.reset_mock()
+                scenario.owned.side_effect = [({"db_data": "volume"}, {"database": "container"}), after]
+                with self.assertRaisesRegex(Denied, r"^Local shutdown post-stop verification failed\.$"):
+                    Scenario.stop(scenario)
+                scenario.npm.assert_called_once_with("stop", timeout=90)
 
     def test_warm_restart_rejects_retagging_an_identical_image(self):
         scenario = self.scenario
@@ -180,12 +205,113 @@ class TrustedEvidenceTest(unittest.TestCase):
 @unittest.skipUnless(shutil.which("npm") and shutil.which("node"), "requires existing Node and npm")
 class TerminalProcessTest(unittest.TestCase):
     def test_public_npm_shape_through_real_node_readline(self):
+        self.run_provisioning_fixture("", 0)
+
+    def test_known_error_and_nonzero_exit_are_classified(self):
+        with self.assertRaisesRegex(Denied, r"\(PostgreSQL prerequisite verification failed, nonzero exit\)"):
+            self.run_provisioning_fixture("Local PostgreSQL prerequisites could not be verified.\n", 7)
+
+    def test_extra_prompt_with_zero_exit_is_rejected(self):
+        with self.assertRaisesRegex(Denied, r"\(incomplete terminal output, exit zero\)"):
+            self.run_provisioning_fixture('Type "unapproved" to approve: ', 0)
+
+    def test_nonzero_exit_without_terminal_output_is_rejected(self):
+        with self.assertRaisesRegex(Denied, r"\(nonzero exit\)"):
+            self.run_provisioning_fixture("", 7)
+
+    def test_known_error_with_zero_exit_is_rejected(self):
+        with self.assertRaisesRegex(Denied, r"\(PostgreSQL prerequisite verification failed, exit zero\)"):
+            self.run_provisioning_fixture("Local PostgreSQL prerequisites could not be verified.\n", 0)
+
+    def test_secret_bearing_output_is_rejected_without_exposure(self):
+        with self.assertRaisesRegex(Denied, r"^Local setup failed after confirmation \(unrecognized terminal output, exit zero\)\.$"):
+            self.run_provisioning_fixture("Local PostgreSQL prerequisites could not be verified. synthetic-secret\n", 0)
+
+    def test_reviewed_diagnostic_with_zero_exit_is_reported(self):
+        report = self.run_provisioning_fixture("", 0, stdout="Starting managed Local PostgreSQL only.\n")
+        self.assertIn("Local setup stdout diagnostics (PostgreSQL startup).", report)
+
+    def test_reviewed_stdout_message_on_stderr_is_rejected(self):
+        with self.assertRaisesRegex(Denied, r"\(unrecognized terminal output, exit zero\)"):
+            self.run_provisioning_fixture("Starting managed Local PostgreSQL only.\n", 0)
+
+    def test_stdout_credential_scan_precedes_progress_reporting(self):
+        with self.assertRaisesRegex(Denied, r"^A synthetic credential crossed its expected delivery boundary\.$"):
+            self.run_provisioning_fixture("", 0, stdout="Starting managed Local PostgreSQL only.\nsynthetic-secret\n",
+                                          credential="synthetic-secret")
+
+    def test_bounded_terminal_read(self):
+        with patch("local_integration.terminal_read", side_effect=[b"x" * SETUP_TERMINAL_LIMIT, b"x"]) as read:
+            self.assertEqual(classify_setup_terminal(123, time.monotonic() + 5),
+                             (("terminal output limit exceeded",), False))
+        self.assertEqual([entry.args[1] for entry in read.call_args_list], [SETUP_TERMINAL_LIMIT + 1, 1])
+
+    def test_terminal_timeout_after_partial_read(self):
+        with patch("local_integration.terminal_read", side_effect=[b"partial", Denied("synthetic-secret")]):
+            self.assertEqual(classify_setup_terminal(123, time.monotonic() + 5), (("terminal timeout",), False))
+
+    def test_terminal_read_error_is_classified_without_eof(self):
+        with patch("local_integration.terminal_read", side_effect=OSError("synthetic-secret")):
+            self.assertEqual(classify_setup_terminal(123, time.monotonic() + 5), (("terminal read failed",), False))
+
+    def test_terminal_overflow_kills_group_before_reaping_exited_leader(self):
+        lifetime_read, lifetime_write = os.pipe()
+        self.addCleanup(os.close, lifetime_read)
+        real_fork = pty.fork
+
+        def fork_pty():
+            pid, fd = real_fork()
+            os.close(lifetime_write if pid else lifetime_read)
+            return pid, fd
+
+        def simulate_setup(*args):
+            # Ignore the session leader's exit hangup and keep the slave PTY open.
+            signal.signal(signal.SIGHUP, signal.SIG_IGN)
+            leader_exited, leader_alive = os.pipe()
+            if os.fork():
+                os._exit(0)
+            os.close(leader_alive)
+            os.read(leader_exited, 1)
+            os.write(lifetime_write, b"1")
+            time.sleep(10)
+            os._exit(0)
+
+        def read_overflow(fd, length, timeout):
+            # macOS can report PTY EOF as soon as the session leader exits.
+            self.assertTrue(select.select([lifetime_read], [], [], min(timeout, 2))[0])
+            self.assertEqual(os.read(lifetime_read, 1), b"1")
+            return b"x" * length
+
+        with tempfile.TemporaryDirectory() as location:
+            root = Path(location)
+            from test_local_approval_relay import dispatch
+
+            scenario = Scenario(root, root, dispatch())
+            scenario.deadline = time.monotonic() + 5
+            calls = Mock()
+            calls.killpg = Mock(wraps=os.killpg)
+            calls.waitpid = Mock(wraps=os.waitpid)
+            with (patch("local_integration.pty.fork", side_effect=fork_pty),
+                  patch("local_integration.os.execvpe", side_effect=simulate_setup),
+                  patch("local_integration.terminal_read", side_effect=read_overflow),
+                  patch("local_integration.os.killpg", calls.killpg),
+                  patch("local_integration.os.waitpid", calls.waitpid)):
+                with self.assertRaisesRegex(Denied, r"\(terminal output limit exceeded, exit zero\)"):
+                    scenario.setup_terminal(())
+            pid = calls.killpg.call_args.args[0]
+            self.assertEqual(calls.mock_calls[:2], [call.killpg(pid, signal.SIGKILL), call.waitpid(pid, os.WNOHANG)])
+            self.assertTrue(select.select([lifetime_read], [], [], 1)[0])
+            self.assertEqual(os.read(lifetime_read, 1), b"")
+
+    def run_provisioning_fixture(self, terminal_output, status, *, stdout="", credential=None):
         from test_local_approval_relay import TARGET, dispatch
 
         with tempfile.TemporaryDirectory() as location:
             root = Path(location)
             (root / "package.json").write_text('{"scripts":{"docker:setup":"node prompt.cjs"}}')
-            (root / "prompt.cjs").write_text("""
+            (root / "prompt.cjs").write_text("const suffix = " + json.dumps(terminal_output) + ";\n"
+                                              "const stdout = " + json.dumps(stdout) + ";\n"
+                                              "const status = " + str(status) + ";\n" + """
 const terminal = require('node:readline/promises').createInterface({
     input: process.stdin, output: process.stderr,
 });
@@ -195,14 +321,18 @@ console.error('Setup may initialize PostgreSQL and pgAdmin, create restricted ro
 const phrase = 'provision 12345678-1234-4234-8234-123456789abc';
 terminal.question('Type "' + phrase + '" to approve: ').then((answer) => {
     terminal.close();
-    process.exitCode = answer === phrase ? 0 : 1;
+    process.stderr.write(suffix);
+    process.stdout.write(stdout);
+    process.exitCode = answer === phrase ? status : 1;
 });
 """)
             scenario = Scenario(root, root, dispatch())
+            if credential:
+                scenario.credentials["admin"] = credential
             scenario.env["PATH"] = os.environ["PATH"]
             scenario.observe = Mock(return_value={**TARGET, "fresh": True})
             scenario.setup_terminal(("provision",))
-
+            return scenario.report
 
     def test_real_readline_handles_migration_and_runtime_grant_prompts(self):
         from test_local_approval_relay import MIGRATION, RUNTIME, TARGET, dispatch
