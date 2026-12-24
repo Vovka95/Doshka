@@ -8,7 +8,7 @@ on:
                 required: true
                 type: string
             mode:
-                description: Requested test mode (live execution is disabled in CI.1)
+                description: Requested test mode
                 required: true
                 type: choice
                 options:
@@ -64,7 +64,7 @@ jobs:
         needs: preflight
         if: github.ref == 'refs/heads/dev' && github.run_attempt == '1'
         runs-on: ubuntu-24.04
-        timeout-minutes: 3
+        timeout-minutes: 25
         environment: local-environment-integration
         steps:
             - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -72,7 +72,17 @@ jobs:
                   ref: ${{ github.sha }}
                   path: trusted
                   persist-credentials: false
-            - name: Revalidate the approved scope and enforce the CI.1 stop
+            - name: Revalidate approved scope before checking out candidate
               env:
                   APPROVED_SCOPE_DIGEST: ${{ needs.preflight.outputs.scope_digest }}
               run: /usr/bin/python3 -IB trusted/infrastructure/test/ci/local_approval_relay.py execution
+            - name: Checkout the exact reviewed candidate
+              uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+              with:
+                  ref: ${{ inputs.candidate_sha }}
+                  path: candidate
+                  persist-credentials: false
+            - name: Verify the isolated Local environment
+              env:
+                  APPROVED_SCOPE_DIGEST: ${{ needs.preflight.outputs.scope_digest }}
+              run: /usr/bin/python3 -IB -c 'import sys; from pathlib import Path; sys.path.insert(0, str(Path("trusted/infrastructure/test/ci").resolve())); from local_integration import main; main()'
