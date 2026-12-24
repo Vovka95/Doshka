@@ -1,3 +1,4 @@
+import copy
 import json
 import os
 import pty
@@ -50,7 +51,35 @@ def dispatch(inputs=INPUTS, env=ENV, tip=SHA):
     return gate.dispatch_scope(env, inputs, ENV["GITHUB_SHA"], tip)
 
 
+ENVIRONMENT = {
+    "id": 99, "name": gate.ENVIRONMENT,
+    "deployment_branch_policy": {"protected_branches": False, "custom_branch_policies": True},
+    "protection_rules": [{"id": 29, "type": "required_reviewers",
+                          "reviewers": [{"type": "User", "reviewer": {"id": gate.OWNER_ID}}]}],
+}
+BRANCHES = {"total_count": 1, "branch_policies": [{"id": 31, "name": "dev", "type": "branch"}]}
+RUN = {"id": 123, "run_attempt": 1, "head_sha": ENV["GITHUB_SHA"], "head_branch": "dev",
+       "event": "workflow_dispatch", "repository": {"full_name": gate.REPOSITORY}}
+REVIEW = {"state": "approved", "user": {"id": gate.OWNER_ID},
+          "environments": [{"name": gate.ENVIRONMENT, "id": 99}]}
+
+
+def api_fixture(path):
+    env_path = f"environments/{gate.ENVIRONMENT}"
+    return copy.deepcopy({
+        env_path: ENVIRONMENT,
+        env_path + "/deployment-branch-policies": BRANCHES,
+        "actions/runs/123/attempts/1": RUN,
+        "actions/runs/123/approvals": [REVIEW],
+    }[path])
+
+
 class DispatchTest(unittest.TestCase):
+    def setUp(self):
+        api = patch.object(gate, "github_json", side_effect=api_fixture)
+        api.start()
+        self.addCleanup(api.stop)
+
     def test_mode_combinations(self):
         self.assertEqual(dispatch()["candidate_sha"], SHA)
         self.assertEqual(dispatch({**INPUTS, "mode": "manual-compatibility"})["attempt"], 1)
@@ -96,13 +125,48 @@ class DispatchTest(unittest.TestCase):
             env["APPROVED_SCOPE_DIGEST"] = output.read_text().strip().split("=", 1)[1]
             with patch.object(gate, "git", side_effect=replies), patch("builtins.print") as report:
                 gate.github_gate("execution", env)
-                report.assert_called_once_with("Dispatch scope revalidated.")
+                report.assert_called_once_with("Dispatch scope and owner approval verified.")
             for change in (
                 {"GITHUB_RUN_ID": "124"}, {"APPROVED_SCOPE_DIGEST": SHA},
                 {"DISPATCH_INPUTS": json.dumps({**INPUTS, "mode": "manual-compatibility"})},
             ):
                 with patch.object(gate, "git", side_effect=replies), self.assertRaises(gate.Denied):
                     gate.github_gate("execution", {**env, **change})
+
+
+    def test_missing_or_unprotected_environment_and_branch_drift(self):
+        for payload, branches in (
+            ({**ENVIRONMENT, "name": "other"}, BRANCHES),
+            ({**ENVIRONMENT, "protection_rules": []}, BRANCHES),
+            ({**ENVIRONMENT, "can_admins_bypass": True}, BRANCHES),
+            (ENVIRONMENT, {**BRANCHES, "total_count": 2}),
+            (ENVIRONMENT, {"total_count": 1, "branch_policies": [{"id": 1, "name": "dev", "type": "tag"}]}),
+            (ENVIRONMENT, {"total_count": 1, "branch_policies": [{"id": 1, "name": "*", "type": "branch"}]}),
+        ):
+            with self.subTest(payload=payload, branches=branches), \
+                    patch.object(gate, "github_json", side_effect=[payload, branches]), self.assertRaises(gate.Denied):
+                gate.environment_scope()
+        with patch.object(gate, "github_json", side_effect=gate.Denied("Unavailable")), self.assertRaises(gate.Denied):
+            gate.environment_scope()
+
+    def test_review_rejects_wrong_owner_environment_attempt_and_ambiguity(self):
+        scope = {**dispatch(), "environment": gate.environment_scope()}
+        gate.verify_review(scope)
+        for attempt, reviews in (
+            ({**RUN, "run_attempt": 2}, [REVIEW]), ({**RUN, "head_sha": SHA}, [REVIEW]),
+            (RUN, []), (RUN, [REVIEW, {**REVIEW, "state": "rejected"}]),
+            (RUN, [{**REVIEW, "user": {"id": 1}}]),
+            (RUN, [{**REVIEW, "environments": [{"name": gate.ENVIRONMENT, "id": 100}]}]),
+        ):
+            with self.subTest(attempt=attempt, reviews=reviews), \
+                    patch.object(gate, "github_json", side_effect=[attempt, reviews]), self.assertRaises(gate.Denied):
+                gate.verify_review(scope)
+
+    def test_environment_identity_is_part_of_the_review_digest(self):
+        first = {**dispatch(), "environment": gate.environment_scope()}
+        with patch.object(gate, "github_json", side_effect=[{**ENVIRONMENT, "id": 100}, BRANCHES]):
+            second = {**dispatch(), "environment": gate.environment_scope()}
+        self.assertNotEqual(gate.digest(first), gate.digest(second))
 
 
 class RelayTest(unittest.TestCase):

@@ -9,8 +9,11 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 REPOSITORY = "Vovka95/Doshka"
+ENVIRONMENT = "local-environment-integration"
+OWNER_ID = 40672797
 FEATURE_REF = "refs/heads/feature/dsh-42-establish-safe-local-development-commands"
 PHASES = ("provision", "migrate", "grant-runtime")
 INPUT_FLAGS = ("provision", "migrate", "grant_runtime")
@@ -101,6 +104,72 @@ def git(*args):
     ).stdout.strip()
 
 
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def github_json(path):
+    request = Request(f"https://api.github.com/repos/{REPOSITORY}/{path}", headers={
+        "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28",
+    })
+    try:
+        with build_opener(ProxyHandler({}), NoRedirect()).open(request, timeout=8) as response:
+            body = response.read(256 * 1024 + 1)
+            if response.status != 200 or response.headers.get("Link") or len(body) > 256 * 1024:
+                raise Denied("GitHub approval evidence was incomplete.")
+            return json.loads(body, object_pairs_hook=unique_object)
+    except (OSError, ValueError):
+        raise Denied("GitHub approval evidence could not be verified.") from None
+
+
+def numeric_id(value):
+    return type(value) is int and value > 0
+
+
+def environment_scope():
+    env = github_json(f"environments/{ENVIRONMENT}")
+    if (env["name"] != ENVIRONMENT or not numeric_id(env["id"])
+            or env["deployment_branch_policy"] != {"protected_branches": False, "custom_branch_policies": True}
+            or env.get("can_admins_bypass") is True):
+        raise Denied("Expected the dedicated dev-only GitHub Environment.")
+    reviewers = [rule for rule in env["protection_rules"] if rule["type"] == "required_reviewers"]
+    if (len(reviewers) != 1 or not numeric_id(reviewers[0]["id"])
+            or [(entry["type"], entry["reviewer"]["id"]) for entry in reviewers[0]["reviewers"]]
+            != [("User", OWNER_ID)]):
+        raise Denied("GitHub Environment must require the configured owner reviewer.")
+    policies = github_json(f"environments/{ENVIRONMENT}/deployment-branch-policies")
+    branches = policies["branch_policies"]
+    if (policies["total_count"] != 1 or len(branches) != 1 or branches[0]["name"] != "dev"
+            or branches[0].get("type") != "branch" or not numeric_id(branches[0]["id"])):
+        raise Denied("GitHub Environment must allow only the dev branch.")
+    return {
+        "id": env["id"], "name": ENVIRONMENT, "reviewer": OWNER_ID,
+        "review_rule": reviewers[0]["id"], "branch_rule": branches[0]["id"],
+    }
+
+
+def verify_review(scope):
+    path = f"actions/runs/{scope['run']}"
+    attempt = github_json(f"{path}/attempts/1")
+    if (str(attempt["id"]) != scope["run"] or attempt["run_attempt"] != 1
+            or attempt["event"] != "workflow_dispatch" or attempt["head_sha"] != scope["trusted_sha"]
+            or attempt["head_branch"] != "dev" or attempt["repository"]["full_name"] != REPOSITORY):
+        raise Denied("GitHub run attempt did not match the reviewed scope.")
+    history = github_json(f"{path}/approvals")
+    expected = scope["environment"]
+    matching = [
+        review for review in history
+        if any(env["id"] == expected["id"] or env["name"] == expected["name"]
+               for env in review["environments"])
+    ]
+    if (len(matching) != 1 or matching[0]["state"] != "approved"
+            or matching[0]["user"]["id"] != OWNER_ID
+            or not any(env["id"] == expected["id"] and env["name"] == expected["name"]
+                       for env in matching[0]["environments"])):
+        raise Denied("Current workflow run lacks an unambiguous owner approval for the expected Environment.")
+
+
 def github_gate(stage, env):
     tip = git("ls-remote", "--exit-code", "--refs", f"https://github.com/{REPOSITORY}.git", FEATURE_REF)
     sha, separator, ref = tip.partition("\t")
@@ -108,6 +177,7 @@ def github_gate(stage, env):
         raise Denied("Approved feature ref could not be verified.")
     inputs = json.loads(env["DISPATCH_INPUTS"], object_pairs_hook=unique_object)
     scope = dispatch_scope(env, inputs, git("rev-parse", "HEAD"), sha)
+    scope["environment"] = environment_scope()
     scope_digest = digest(scope)
     if stage == "preflight":
         with open(env["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
@@ -118,7 +188,8 @@ def github_gate(stage, env):
     elif stage == "execution":
         if scope_digest != env.get("APPROVED_SCOPE_DIGEST"):
             raise Denied("Execution scope differs from the scope published for review.")
-        print("Dispatch scope revalidated.")
+        verify_review(scope)
+        print("Dispatch scope and owner approval verified.")
     else:
         raise Denied("Unknown dispatch stage.")
     return scope
@@ -191,13 +262,13 @@ class Relay:
         self.failed = False
         self.target = {}
 
-    def reply(self, phase, fd, observe, timeout=30):
+    def reply(self, phase, fd, observe, timeout=30, deadline=None):
         if self.failed:
             raise Denied("Terminal relay is closed.")
         self.failed = True
         if not self.remaining or phase != self.remaining[0] or self.scope["authorizations"].get(phase) is not True:
             raise Denied("Unexpected or unauthorized terminal phase.")
-        deadline = time.monotonic() + timeout
+        deadline = time.monotonic() + timeout if deadline is None else deadline
         before = observe(phase)
         if phase == "migrate" and before.get("source_sha256") != self.scope["migration_source_sha256"]:
             raise Denied("Migration source differs from the reviewed digest.")
@@ -214,7 +285,7 @@ class Relay:
                 if not chunk or frame[offset:offset + len(chunk)] != chunk:
                     raise Denied("Terminal prompt differed from the verified scope.")
                 offset += len(chunk)
-        if observe(phase) != before or time.monotonic() >= deadline:
+        if time.monotonic() >= deadline or observe(phase) != before or time.monotonic() >= deadline:
             raise Denied("Target changed or terminal approval timed out.")
         self.target = {
             key: before[key]
@@ -229,6 +300,6 @@ class Relay:
 if __name__ == "__main__":
     try:
         github_gate(sys.argv[1], os.environ)
-    except (Denied, KeyError, IndexError, ValueError, OSError, subprocess.SubprocessError) as error:
+    except (Denied, KeyError, IndexError, ValueError, TypeError, AttributeError, OSError, subprocess.SubprocessError) as error:
         print(str(error) if isinstance(error, Denied) else "Unable to verify the dispatch scope.", file=sys.stderr)
         sys.exit(1)
