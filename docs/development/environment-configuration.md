@@ -43,6 +43,7 @@ Run the npm commands from the repository root using Docker Compose and a Node.js
 | `npm run docker:stop` | Takes down the containers and network. The PostgreSQL and pgAdmin named volumes persist. |
 | `npm run docker:ps` / `npm run docker:logs` | Lists services / follows service logs. |
 | `npm run docker:doctor` | Reports Local prerequisite, configuration, and Docker metadata checks. |
+| `npm run docker:setup` | Prepares a managed Local installation with separate provisioning, migration, and grant confirmations. |
 | `npm run docker:setup -- --config-only` | Prepares managed configuration for a verified new installation. It only writes missing configuration and credential files. |
 | `npm run docker:setup -- --provision-only` | Prepares managed PostgreSQL prerequisites and pgAdmin after exact-target confirmation. |
 | `npm run docker:build` / `npm run docker:build:no-cache` | Builds Local application images with the normal cache / with the cache disabled. |
@@ -62,7 +63,9 @@ Resolve each `BLOCKED` item before retrying. A blocked check returns a nonzero e
 
 ### Managed Local setup contract
 
-Run `npm run docker:setup -- --config-only` on a confirmed Local Linux-container daemon with no existing project containers, network, or named volumes. It prepares configuration only. Use `npm run docker:setup -- --provision-only` for managed PostgreSQL and pgAdmin preparation after confirmation. These flags are intermediate setup and recovery steps. The intended first-run workflow is `npm run docker:setup` followed by `npm run docker:dev` once initial schema preparation is available. Managed full-stack startup and migrations remain gated. Existing manual installations continue to use `npm run docker:dev` and the [operator provisioning procedure](database-role-provisioning.md#provision-a-fresh-database).
+For a verified new Local installation, run `npm run docker:setup` in a terminal, review the separate confirmations, then run `npm run docker:dev`. Setup can fetch missing PostgreSQL and pgAdmin images and build the initial Migration artifact. It prepares the database and pgAdmin without starting the API or frontend. An already-ready managed installation verifies its catalog and Runtime access without reapplying migrations or grants. Existing manual installations continue to use `npm run docker:dev` and the [operator provisioning procedure](database-role-provisioning.md#provision-a-fresh-database).
+
+The intermediate flags are useful for diagnosis and recovery. `--config-only` prepares managed files on a verified empty Local target. `--provision-only` prepares PostgreSQL prerequisites and pgAdmin before schema preparation. On a known post-migration installation, use full setup to verify or continue rather than rerunning the prerequisite-only phase.
 
 - The managed store uses owner-only per-user files under `$HOME/.doshka/local`, outside the checkout. The record is keyed by the daemon and Compose project and contains a random installation ID bound to the checkout and Local database. The ignored infrastructure file contains the ID and non-secret settings. Use the Linux filesystem inside WSL 2 with Docker Desktop Linux containers. Permission-protected files are approved for Local-only credentials without mandatory encryption at rest. Existing files and credentials are never silently overwritten or rotated.
 - [Managed Compose bindings](../../infrastructure/docker-compose.managed.yml) scope Admin and pgAdmin bootstrap secrets to their respective services and the fixed managed Runtime file to the Backend. The Migration credential is separate and reserved for the one-shot process. Managed build commands use the common Compose file and a restricted Docker environment without managed credentials. Keep credential values out of logs, tracked files, process arguments, and build inputs.
@@ -70,6 +73,14 @@ Run `npm run docker:setup -- --config-only` on a confirmed Local Linux-container
 - Setup may invoke the existing one-shot Migration service after separate, explicit operator confirmation of the exact Local target and reviewed migration batch. The approved manifest must correspond to the same built artifact that executes the migration. The standalone Migration command remains available. Routine `docker:dev` startup never runs migrations.
 
 If publishing the checkout configuration was interrupted after the private record was created, rerun config-only setup on the same verified empty daemon and project to reuse the record. Setup checks for an unresolved record for the checkout before creating one and stops if that record belongs to a different Docker target. A shared lock serializes record discovery and publication across targets. For a missing or damaged record, unsafe permissions, a mismatched installation, or a lock that persists after confirming no setup is running, stop and use the [operator recovery procedure](database-role-provisioning.md#recover-from-a-failed-transition). Preserve the remaining files and volumes while the owner reviews the state. Do not recreate credentials from an incomplete record or clear a lock while another setup may be running.
+
+### Review the managed initial migration
+
+Setup inspects the compiled manifest from the built image with networking disabled. Review the Local target, immutable image ID, manifest, expected history, and pending migration shown in the prompt. The one-shot service checks the same scope under the migration lock before DDL. Setup applies only the reviewed initial batch. It separately asks for approval of the Runtime table grants after verifying the application objects and migration history.
+
+If a run stops before the initial migration is applied, use the original verified target and artifact and give fresh migration approval. If migration committed but Runtime grants are absent, setup verifies the committed history and asks only about the grants. An unknown history, incompatible artifact, or unexpected catalog state requires operator review. Setup never repairs it automatically.
+
+Use `npm run docker:dev` daily. Managed startup checks the retained PostgreSQL volume and cluster, current checkout migration history, schema, and effective Runtime privileges before starting the API and frontend. It never builds a Migration image, executes migrations, or changes privileges. Use `npm run docker:stop` for a shutdown that retains both named volumes. Later reviewed migrations use the separate `npm run docker:migration:run` command. Review any grants needed by later application objects separately.
 
 ### Prepare managed PostgreSQL and pgAdmin
 

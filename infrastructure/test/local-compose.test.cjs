@@ -34,6 +34,11 @@ function fixture(t) {
     copyFileSync(path.join(__dirname, '..', 'local-doctor.cjs'), path.join(infrastructure, 'local-doctor.cjs'));
     copyFileSync(path.join(__dirname, '..', 'local-managed-config.cjs'), path.join(infrastructure, 'local-managed-config.cjs'));
     copyFileSync(path.join(__dirname, '..', 'local-provision.cjs'), path.join(infrastructure, 'local-provision.cjs'));
+    copyFileSync(path.join(__dirname, '..', 'local-initial-schema.cjs'), path.join(infrastructure, 'local-initial-schema.cjs'));
+    mkdirSync(path.join(infrastructure, 'postgres'));
+    for (const sql of ['local-inventory.sql', 'local-provision.sql', 'local-schema-state.sql', 'local-runtime-grants.sql']) {
+        copyFileSync(path.join(__dirname, '..', 'postgres', sql), path.join(infrastructure, 'postgres', sql));
+    }
     writeFileSync(envFile, settings);
     writeFileSync(path.join(checkout, 'webApi', '.env.backend'), 'JWT_SECRET=synthetic_backend_canary');
     writeFileSync(path.join(directory, 'docker'), `#!${process.execPath}
@@ -313,7 +318,7 @@ test('config-only setup dispatches only metadata checks and leaves managed start
     const local = fixture(t);
     local.removeSettings();
     assert.equal(scripts['docker:setup'], 'node infrastructure/local-compose.cjs setup');
-    const wrongMode = local.run('setup');
+    const wrongMode = local.run('setup', { args: ['--force'] });
     assert.equal(wrongMode.status, 1);
     assert.deepEqual(wrongMode.calls, []);
 
@@ -325,11 +330,16 @@ test('config-only setup dispatches only metadata checks and leaves managed start
         ['volume', 'ls'], ['ps', '-aq'], ['network', 'ls'],
         ['volume', 'ls'], ['ps', '-aq'], ['network', 'ls'],
     ]);
-    for (const command of ['dev', 'db:start', 'migration:run', 'maintenance:remove-volumes']) {
+    for (const command of ['db:start', 'maintenance:remove-volumes']) {
         const blocked = local.run(command);
         assert.equal(blocked.status, 1);
         assert.match(blocked.stderr, /Managed Local configuration is prepared only/);
         assert.deepEqual(blocked.calls, []);
+    }
+    for (const command of ['dev', 'migration:run']) {
+        const blocked = local.run(command, { setup: {} });
+        assert.equal(blocked.status, 1);
+        assert.ok(blocked.calls.every((call) => !call.includes('up') && !call.includes('run') && !call.includes('build')));
     }
     const build = local.run('build', {
         checkCleanBuild: true,

@@ -10,11 +10,17 @@ services:
               mode: 0400
 
     doshka_web_api:
+        labels:
+            com.doshka.local.installation: ${DOSHKA_LOCAL_INSTALLATION_ID:?required}
         environment:
             DOSHKA_MANAGED_RUNTIME: 'true'
         secrets:
             - source: local_runtime_config
               mode: 0400
+
+    doshka_web_client:
+        labels:
+            com.doshka.local.installation: ${DOSHKA_LOCAL_INSTALLATION_ID:?required}
 
     pgadmin:
         labels:

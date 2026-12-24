@@ -126,7 +126,7 @@ async function provision({ target, resources, inventory, approve, ensure, apply,
     await ready(resources());
 }
 
-function dockerProvisioning({ root, project, env, target, readTarget }, { settings, record, verify }) {
+function dockerProvisioning({ root, project, env, target, readTarget, allowApplications = false }, { settings, record, verify }) {
     const endpointEnvironment = { ...env };
     delete endpointEnvironment.DOCKER_CONTEXT;
     const inventorySql = readFileSync(join(root, 'infrastructure/postgres/local-inventory.sql'), 'utf8');
@@ -173,26 +173,34 @@ function dockerProvisioning({ root, project, env, target, readTarget }, { settin
         const fields = '{{.ID}}|{{.Names}}|{{.State}}|{{.Label "com.docker.compose.project"}}|{{.Label "com.docker.compose.service"}}|{{.Label "' + label + '"}}';
         const rows = metadata(['ps', '-a', '--no-trunc', '--format', fields]).split('\n').filter(Boolean);
         for (const [id, name, state, owner, service, installation] of rows.map((row) => row.split('|'))) {
-            if (owner !== project && !['database', 'pgadmin'].some((role) => name === `${project}-${role}-1`)) continue;
+            const app = ['doshka_web_api', 'doshka_web_client'].includes(service);
+            if (owner !== project && !['database', 'pgadmin', 'doshka_web_api', 'doshka_web_client']
+                .some((role) => name === `${project}-${role}-1`)) continue;
             const volume = { database: 'db_data', pgadmin: 'pgadmin_data' }[service];
             const mountPath = { database: '/var/lib/postgresql/data', pgadmin: '/var/lib/pgadmin' }[service];
-            if (!volume || owner !== project || installation !== record.id || containers[service]
+            if (!(volume || (allowApplications && app)) || owner !== project || installation !== record.id || containers[service]
                 || !/^[0-9a-f]{64}$/.test(id) || name !== `${project}-${service}-1`
-                || !terminalStates.includes(state) || !volumeInfo[volume] || !network) {
+                || !terminalStates.includes(state) || (volume && !volumeInfo[volume]) || !network) {
                 throw fail(preflightFailure);
             }
             const image = metadata(['inspect', id, '--format', '{{.Config.Image}}']);
-            const expectedImages = service === 'database' ? ['postgres:16'] : ['dpage/pgadmin4', 'dpage/pgadmin4:latest'];
+            const expectedImages = app ? [`${project}-${service}`, `${project}-${service}:latest`]
+                : service === 'database' ? ['postgres:16'] : ['dpage/pgadmin4', 'dpage/pgadmin4:latest'];
             if (!expectedImages.includes(image)) throw fail(preflightFailure);
             const mounts = JSON.parse(metadata(['inspect', id, '--format', '{{json .Mounts}}']));
             const mounted = mounts.filter((mount) => mount.Destination === mountPath);
-            if (mounted.length !== 1 || mounted[0].Type !== 'volume' || mounted[0].Name !== `${project}_${volume}`) {
+            if (volume && (mounted.length !== 1 || mounted[0].Type !== 'volume' || mounted[0].Name !== `${project}_${volume}`)) {
                 throw fail(preflightFailure);
             }
+            if (app && mounts.some((mount) => mount.Type === 'volume')) throw fail(preflightFailure);
             const networks = JSON.parse(metadata(['inspect', id, '--format', '{{json .NetworkSettings.Networks}}']));
             const attached = networks[networkName];
-            const port = service === 'database' ? '5432/tcp' : '80/tcp';
-            const expectedPort = service === 'database' ? settings.DATABASE_PORT : settings.PGADMIN_PORT;
+            const [port, expectedPort] = {
+                database: ['5432/tcp', settings.DATABASE_PORT],
+                pgadmin: ['80/tcp', settings.PGADMIN_PORT],
+                doshka_web_api: ['4000/tcp', settings.PORT],
+                doshka_web_client: ['5173/tcp', settings.FRONTEND_PORT],
+            }[service];
             const ports = JSON.parse(metadata(['inspect', id, '--format', '{{json .HostConfig.PortBindings}}']));
             const binding = ports?.[port];
             if (Object.keys(networks).some((name) => name !== networkName)
@@ -315,7 +323,7 @@ function dockerProvisioning({ root, project, env, target, readTarget }, { settin
         throw fail('Managed pgAdmin did not become ready. Preserve its volume and inspect the Local service diagnostics.');
     }
 
-    return { target, resources, inventory, approve, ensure, apply, auth, ready, assertTarget };
+    return { target, resources, inventory, approve, ensure, apply, auth, ready, assertTarget, docker, psql };
 }
 
 async function provisionLocal({ root, envFile, project, env, readTarget }) {

@@ -1,0 +1,410 @@
+const { createHash } = require('node:crypto');
+const { readFileSync, readdirSync } = require('node:fs');
+const { join } = require('node:path');
+const { createInterface } = require('node:readline/promises');
+const { setTimeout: delay } = require('node:timers/promises');
+const { managedBindings, withProvisioningRecord } = require('./local-managed-config.cjs');
+const { dockerProvisioning, pgAdminPreset, provision } = require('./local-provision.cjs');
+
+const initialMigration = 'InitSchema1772654285985';
+const base = 'infrastructure/docker-compose.yml';
+const managedFile = 'infrastructure/docker-compose.managed.yml';
+const migrationFile = 'infrastructure/docker-compose.migration.yml';
+const scopedFile = 'infrastructure/docker-compose.initial-migration.yml';
+const imagePattern = /^sha256:[0-9a-f]{64}$/;
+const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
+
+async function confirm(operation, scope) {
+    if (!process.stdin.isTTY || !process.stderr.isTTY) {
+        throw new Error(`Local ${operation} requires explicit confirmation in an interactive terminal.`);
+    }
+    const phrase = `${operation} ${createHash('sha256').update(JSON.stringify(scope)).digest('hex').slice(0, 16)}`;
+    console.error(`Review the exact Local ${operation} scope:\n${JSON.stringify(scope, null, 2)}`);
+    const terminal = createInterface({ input: process.stdin, output: process.stderr });
+    try {
+        if (await terminal.question(`Type "${phrase}" to approve: `) !== phrase) {
+            throw new Error(`Local ${operation} cancelled.`);
+        }
+    } finally {
+        terminal.close();
+    }
+}
+
+function manifestValid(manifest) {
+    return Array.isArray(manifest) && manifest.length > 0
+        && manifest.every((entry) => entry && /^[A-Za-z][A-Za-z0-9]*\d{13}$/.test(entry.name)
+            && /^[0-9a-f]{64}$/.test(entry.sha256))
+        && new Set(manifest.map(({ name }) => name)).size === manifest.length;
+}
+
+function reviewedBatch(artifact, state, initial) {
+    if (!imagePattern.test(artifact.image) || !manifestValid(artifact.manifest)) {
+        throw new Error('The compiled Local migration manifest is invalid.');
+    }
+    const history = state.history ?? [];
+    const names = artifact.manifest.map(({ name }) => name);
+    if (!same(history, names.slice(0, history.length).map((name) => ({ name, timestamp: name.slice(-13) })))) {
+        throw new Error('Local migration history does not match the reviewed artifact. No migration was executed.');
+    }
+    const pending = names.slice(history.length);
+    if (initial && (state.history !== null || !same(pending, [initialMigration]))) {
+        throw new Error('Setup accepts only the reviewed initial migration on an empty application schema.');
+    }
+    return pending;
+}
+
+function checkedPin(managed, snapshot) {
+    const value = managed.cluster.read();
+    const [cluster, volume, ...extra] = value?.split('\n') ?? [];
+    if (managed.intent.read() !== managed.record.id || !/^\d+$/.test(cluster)
+        || !volume || extra.length || snapshot.volumes.db_data !== volume) {
+        throw new Error('The verified PostgreSQL volume is missing or changed. Preserve the volumes and review Local recovery.');
+    }
+    return cluster;
+}
+
+function checkedIntent(managed, cluster) {
+    const text = managed.migrationIntent.read();
+    if (!text) return undefined;
+    let value;
+    try {
+        value = JSON.parse(text);
+    } catch {}
+    if (!value || value.installation !== managed.record.id || value.cluster !== cluster
+        || !imagePattern.test(value.artifact?.image) || !manifestValid(value.artifact?.manifest)
+        || !same(value.artifact.manifest.map(({ name }) => name), [initialMigration])) {
+        throw new Error('The initial migration checkpoint is inconsistent. Review Local recovery.');
+    }
+    return value.artifact;
+}
+
+function expectedInitialHistory(state) {
+    return Array.isArray(state.history)
+        && state.history[0]?.name === initialMigration
+        && state.history[0]?.timestamp === initialMigration.slice(-13);
+}
+
+function verifyCheckoutHistory(root, state) {
+    const expected = readdirSync(join(root, 'webApi/src/migrations')).filter((file) => file.endsWith('.ts')).sort().map((file) => {
+        const match = /^(\d{13})-([A-Za-z][A-Za-z0-9]*)\.ts$/.exec(file);
+        if (!match) throw new Error('The checkout contains an unexpected migration filename.');
+        return { name: match[2] + match[1], timestamp: match[1] };
+    });
+    if (!same(expected, state.history)) {
+        throw new Error('The Local schema history does not match this checkout. Review later migrations with npm run docker:migration:run.');
+    }
+}
+
+function requireSchema(state, cluster) {
+    if (state.cluster !== cluster || state.state === 'unknown') {
+        throw new Error('PostgreSQL identity, schema, or privileges are unexpected. No automatic repair was attempted.');
+    }
+}
+
+function appsRunning(snapshot) {
+    return ['doshka_web_api', 'doshka_web_client'].some((name) => snapshot.containers[name]?.state === 'running');
+}
+
+async function prepareSchema(ops, managed, snapshot, state, cluster, initial = true) {
+    const { record, migrationIntent } = managed;
+    const prior = checkedIntent(managed, cluster);
+    requireSchema(state, cluster);
+    if (state.state !== 'unapplied' && (!prior || !expectedInitialHistory(state))) {
+        throw new Error('Local schema history is not linked to an approved initial migration for this installation.');
+    }
+    if (initial && state.state === 'ready') {
+        await ops.runtime(snapshot);
+        return;
+    }
+    if (!initial && state.state !== 'ready') {
+        throw new Error('Finish the initial managed setup before running later migrations.');
+    }
+    if (appsRunning(snapshot)) {
+        throw new Error('Stop the Local application before applying migrations or Runtime grants.');
+    }
+
+    async function revalidate(expected) {
+        ops.assertTarget();
+        const current = ops.resources();
+        if (!same(current, snapshot) || !same(await ops.schema(current), expected)) {
+            throw new Error('The Local target or catalog changed after review. Rerun setup to review the new state.');
+        }
+    }
+
+    if (state.state === 'unapplied' || !initial) {
+        const artifact = await ops.artifact(initial ? prior?.image : undefined);
+        if (initial && prior && !same(prior, artifact)) {
+            throw new Error('The previously approved initial artifact changed. Review recovery before retrying.');
+        }
+        const pending = reviewedBatch(artifact, state, initial);
+        if (pending.length === 0) {
+            console.log('No pending Local migrations in the reviewed artifact.');
+            return;
+        }
+        const history = (state.history ?? []).map(({ name }) => name);
+        const execution = {
+            image: artifact.image, manifest: artifact.manifest, address: snapshot.containers.database.address,
+            started: state.started, initial, history, hasHistory: state.history !== null, pending,
+        };
+        await ops.confirm('migrate', { ...ops.target, installation: record.id, project: record.project,
+            database: record.database, cluster, volume: snapshot.volumes.db_data, ...execution });
+        await revalidate(state);
+        if (initial && !prior) migrationIntent.write(JSON.stringify({ installation: record.id, cluster, artifact }));
+        await ops.migrate(execution);
+        const applied = await ops.schema(ops.resources());
+        requireSchema(applied, cluster);
+        if (!same(applied.history, [...history, ...pending].map((name) => ({ name, timestamp: name.slice(-13) })))) {
+            throw new Error('The Local migration result differs from the approved batch. Review history before retrying.');
+        }
+        state = applied;
+        if (!initial) return;
+    }
+
+    if (state.state !== 'grants-pending' || state.history.length !== 1 || !expectedInitialHistory(state)) {
+        throw new Error('Initial schema or Runtime grants are in an unexpected state. Review Local recovery.');
+    }
+    await ops.confirm('grant-runtime', { ...ops.target, installation: record.id, project: record.project,
+        database: record.database, cluster, volume: snapshot.volumes.db_data, history: state.history,
+        privileges: ['SELECT, INSERT, UPDATE on user, user_token and auth_session', 'DELETE on user_token and auth_session'] });
+    await revalidate(state);
+    await ops.grant(snapshot, state);
+    const ready = await ops.schema(ops.resources());
+    requireSchema(ready, cluster);
+    if (ready.state !== 'ready' || !same(ready.history, state.history)) {
+        throw new Error('Runtime readiness did not pass after the approved grants. Review Local recovery.');
+    }
+    await ops.runtime(ops.resources());
+}
+
+function schemaOperations(options, managed) {
+    const { root, project } = options;
+    const { settings, record } = managed;
+    const ops = dockerProvisioning({ ...options, allowApplications: true }, managed);
+    const stateSql = readFileSync(join(root, 'infrastructure/postgres/local-schema-state.sql'), 'utf8');
+    const grantSql = readFileSync(join(root, 'infrastructure/postgres/local-runtime-grants.sql'), 'utf8');
+    const compose = (files, args, bindings = {}, timeout = 120000) => ops.docker([
+        'compose', '--project-name', project, '--env-file', '/dev/null',
+        ...files.flatMap((file) => ['-f', file]), ...args,
+    ], 'The Local Compose operation failed. Verify the Local images and resources before retrying.',
+    { bindings: { ...settings, ...bindings }, timeout });
+    const imageId = (reference) => {
+        const id = ops.docker(['image', 'inspect', reference, '--format', '{{.Id}}'], 'The reviewed Local image is unavailable.');
+        if (!imagePattern.test(id)) throw new Error('The Local image identity could not be verified.');
+        return id;
+    };
+    function schema(snapshot) {
+        const result = ops.psql(snapshot, settings.DATABASE_USERNAME, record.credentials.admin,
+            'BEGIN READ ONLY;\n' + stateSql + '\n\\echo :schema_result\nROLLBACK;');
+        try {
+            return JSON.parse(result);
+        } catch {
+            throw new Error('The Local schema inspection was incomplete. No repair was attempted.');
+        }
+    }
+    async function waitSchema() {
+        const until = Date.now() + 30000;
+        for (;;) {
+            try {
+                return schema(ops.resources());
+            } catch (error) {
+                if (Date.now() >= until) throw error;
+                await delay(500);
+            }
+        }
+    }
+    return {
+        ...ops,
+        confirm,
+        schema,
+        prepareImages(includePgAdmin) {
+            ops.assertTarget();
+            const images = ops.docker(['image', 'ls', '--format', '{{.Repository}}:{{.Tag}}'],
+                'Could not check the Local service images.').split('\n');
+            const required = includePgAdmin ? ['postgres:16', 'dpage/pgadmin4:latest'] : ['postgres:16'];
+            for (const reference of required.filter((image) => !images.includes(image))) {
+                console.log(`Fetching the Local service image ${reference}.`);
+                ops.docker(['pull', reference], 'Could not fetch the Local service image.', { timeout: 180000 });
+            }
+        },
+        async startVerifiedDatabase(snapshot, cluster) {
+            if (snapshot.containers.database?.state === 'running') return schema(snapshot);
+            ops.assertTarget();
+            const control = ops.docker([
+                'run', '--rm', '--pull', 'never', '--network', 'none', '--user', 'postgres', '-e', 'LC_ALL=C',
+                '--mount', `type=volume,source=${project}_db_data,target=/data,readonly,volume-nocopy`,
+                '--entrypoint', 'sh', imageId('postgres:16'), '-ec',
+                'test "$(cat /data/PG_VERSION)" = 16 && exec pg_controldata /data',
+            ], 'The existing PostgreSQL data directory could not be verified. It will not be initialized.');
+            if (/^Database system identifier:\s+(\d+)$/m.exec(control)?.[1] !== cluster) {
+                throw new Error('PostgreSQL data directory identity changed. Local startup was blocked.');
+            }
+            ops.assertTarget();
+            if (!same(snapshot, ops.resources())) throw new Error('Local resources changed during the readiness check.');
+            ops.ensure('database', snapshot.containers.database, settings.DATABASE_USERNAME);
+            return waitSchema();
+        },
+        artifact(pinnedImage) {
+            if (!pinnedImage) {
+                console.log('Building the Local Migration artifact without credentials.');
+                compose([base, migrationFile], ['build', 'migration'], {}, 600000);
+            }
+            const image = imageId(pinnedImage ?? `${project}-migration:latest`);
+            if (pinnedImage && image !== pinnedImage) throw new Error('The approved Local image changed.');
+            const text = ops.docker([
+                'run', '--rm', '--pull', 'never', '--network', 'none', '--read-only', '-e', 'APP_ENV=local',
+                '--entrypoint', 'node', image, '/app/webApi/dist/infrastructure/config/migration-cli.js', '--local-manifest',
+            ], 'The Local Migration artifact could not be inspected.');
+            try {
+                return { image, manifest: JSON.parse(text) };
+            } catch {
+                throw new Error('The Local Migration artifact did not return a valid manifest.');
+            }
+        },
+        migrate(scope) {
+            if (imageId(scope.image) !== scope.image) throw new Error('The approved Local image changed.');
+            console.log('Applying the approved Local migration batch.');
+            const result = compose([base, migrationFile, scopedFile], ['run', '--rm', '--no-deps', '--no-build', '--pull', 'never', 'migration'], {
+                ...managedBindings(record, 'migration'),
+                DOSHKA_LOCAL_MIGRATION_IMAGE: scope.image,
+                DOSHKA_LOCAL_MIGRATION_SCOPE: JSON.stringify(scope),
+            });
+            if (result !== `Migrations applied: ${scope.pending.length}`) {
+                throw new Error('The Migration service result was unexpected. Inspect Local history before retrying.');
+            }
+        },
+        grant(snapshot, state) {
+            console.log('Applying the approved Runtime table grants.');
+            const sql = [
+                "BEGIN; SET LOCAL lock_timeout = '5s'; SET LOCAL statement_timeout = '15s';",
+                "DO $$ BEGIN IF NOT pg_try_advisory_xact_lock(1146049352, 1) THEN RAISE EXCEPTION 'Local schema operation already running'; END IF; END $$;",
+                stateSql,
+                "SELECT 1 / ((:'schema_result'::jsonb = :'approved_state'::jsonb)::integer) AS verified",
+                '\\gset check_',
+                grantSql,
+                stateSql,
+                "SELECT 1 / (((:'schema_result'::jsonb - 'state') = (:'approved_state'::jsonb - 'state') AND :'schema_result'::jsonb->>'state' = 'ready')::integer) AS verified",
+                '\\gset check_',
+                'COMMIT;',
+            ].join('\n');
+            ops.psql(snapshot, settings.DATABASE_USERNAME, record.credentials.admin, sql,
+                '', { approved_state: JSON.stringify(state) }, 30000);
+        },
+        runtime(snapshot) {
+            const result = ops.psql(snapshot, 'doshka_runtime', record.credentials.runtime,
+                'BEGIN READ ONLY; SELECT current_database(), current_user, host(inet_server_addr()), public.uuid_generate_v4() IS NOT NULL; ROLLBACK;');
+            if (result !== `${record.database}|doshka_runtime|${snapshot.containers.database.address}|t`) {
+                throw new Error('The Local Runtime login or UUID permission could not be verified.');
+            }
+        },
+        startApps(snapshot, expected) {
+            const { DOSHKA_RUNTIME_CONFIG_SECRET } = managedBindings(record, 'runtime');
+            const list = ops.docker(['image', 'ls', '--format', '{{.Repository}}:{{.Tag}}'], 'Could not check the Local application images.').split('\n');
+            const services = ['doshka_web_api', 'doshka_web_client'];
+            const missing = services.filter((service) => !list.includes(`${project}-${service}:latest`));
+            if (missing.length) compose([base], ['build', ...missing], {}, 600000);
+            ops.assertTarget();
+            if (!same(snapshot, ops.resources())) throw new Error('Local resources changed before application startup.');
+            if (snapshot.containers.pgadmin?.state !== 'running') {
+                ops.ensure('pgadmin', snapshot.containers.pgadmin, settings.DATABASE_USERNAME);
+            }
+            if (missing.length || snapshot.containers.pgadmin?.state !== 'running') {
+                ops.assertTarget();
+                if (!same(schema(ops.resources()), expected)) {
+                    throw new Error('Local schema readiness changed before application startup.');
+                }
+            }
+            compose([base, managedFile], ['up', '-d', '--no-deps', '--no-recreate', '--no-build', '--pull', 'never', ...services],
+                { DOSHKA_RUNTIME_CONFIG_SECRET, DOSHKA_PGADMIN_PRESET: pgAdminPreset(settings.DATABASE_USERNAME, record.database) });
+        },
+        stop() {
+            compose([base], ['down']);
+        },
+    };
+}
+
+async function manageSchema(options, action) {
+    const target = options.readTarget();
+    return withProvisioningRecord({ ...options, daemon: target.daemon }, async (managed) => {
+        const ops = schemaOperations({ ...options, target }, managed);
+        if (action === 'dev' || action === 'stop') {
+            return managedDaily(action, ops, managed, options.root);
+        }
+        let snapshot = ops.resources();
+        const needsProvisioning = action === 'setup' && !managed.cluster.read();
+        if (needsProvisioning) {
+            if (snapshot.present && managed.intent.read() !== managed.record.id) {
+                throw new Error('Unexpected Local resources are present. No environment was adopted.');
+            }
+            ops.prepareImages(true);
+            await provision(ops, managed);
+            snapshot = ops.resources();
+        }
+        const cluster = checkedPin(managed, snapshot);
+        if (action === 'setup' && snapshot.containers.database?.state !== 'running') {
+            ops.prepareImages(false);
+        }
+        let state = await ops.startVerifiedDatabase(snapshot, cluster);
+        snapshot = ops.resources();
+        if (action === 'setup' && state.state === 'unknown' && state.cluster === cluster
+            && !managed.migrationIntent.read() && state.history === null) {
+            const prerequisites = await ops.inventory(snapshot);
+            if (prerequisites.state === 'fresh' && prerequisites.cluster === cluster) {
+                ops.prepareImages(true);
+                await provision(ops, managed);
+                snapshot = ops.resources();
+                state = ops.schema(snapshot);
+            }
+        }
+        requireSchema(state, cluster);
+
+        if (action === 'setup' && state.state === 'unapplied' && !needsProvisioning) {
+            if (checkedIntent(managed, cluster)) {
+                // A previous migration attempt reached this verified, unapplied state.
+                await ops.auth(snapshot);
+            } else {
+                ops.prepareImages(true);
+                await provision(ops, managed);
+                snapshot = ops.resources();
+                state = ops.schema(snapshot);
+            }
+        }
+        if (action === 'setup' && !snapshot.volumes.pgadmin_data) {
+            throw new Error('The managed pgAdmin volume is missing. Review the Local installation before continuing.');
+        }
+        await prepareSchema(ops, managed, snapshot, state, cluster, action === 'setup');
+        if (action === 'setup') {
+            verifyCheckoutHistory(options.root, ops.schema(ops.resources()));
+            console.log('Managed Local schema and Runtime access verified. Run npm run docker:dev.');
+        }
+        return 0;
+    });
+}
+
+async function managedDaily(action, ops, managed, root) {
+    const snapshot = ops.resources();
+    if (action === 'stop') {
+        if (snapshot.present) {
+            checkedPin(managed, snapshot);
+            ops.assertTarget();
+            if (!same(snapshot, ops.resources())) throw new Error('Local resources changed before shutdown.');
+            ops.stop();
+        }
+        return 0;
+    }
+    const cluster = checkedPin(managed, snapshot);
+    if (!snapshot.volumes.pgadmin_data || !checkedIntent(managed, cluster)) {
+        throw new Error('Managed Local setup is incomplete. Run npm run docker:setup and review any pending steps.');
+    }
+    const state = await ops.startVerifiedDatabase(snapshot, cluster);
+    requireSchema(state, cluster);
+    if (state.state !== 'ready' || !expectedInitialHistory(state)) {
+        throw new Error('Managed Local schema is not ready. Run npm run docker:setup and review any pending steps.');
+    }
+    verifyCheckoutHistory(root, state);
+    const running = ops.resources();
+    ops.runtime(running);
+    ops.startApps(running, state);
+    return 0;
+}
+
+module.exports = { manageSchema, managedDaily, prepareSchema, reviewedBatch, schemaOperations };

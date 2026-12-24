@@ -1,6 +1,7 @@
 import { DataSource, MigrationExecutor } from 'typeorm';
 import { InitSchema1772654285985 } from '../../migrations/1772654285985-InitSchema';
 import { applyMigrations } from './migration-runner';
+import * as localScopeModule from './local-migration-scope';
 
 const input = {
     APP_ENV: 'local',
@@ -206,4 +207,78 @@ test('rolls back migration and history changes on executor failure', async () =>
         'release',
         'disconnect',
     ]);
+});
+
+const approvedScope: localScopeModule.LocalMigrationScope = {
+    image: `sha256:${'a'.repeat(64)}`,
+    address: '172.20.0.2',
+    started: '1772654285.123456',
+    initial: true,
+    manifest: [{ name: 'InitSchema1772654285985', sha256: 'b'.repeat(64) }],
+    history: [],
+    pending: ['InitSchema1772654285985'],
+    hasHistory: false,
+};
+
+test('validates the approved scope under the existing lock before any history or migration execution', async () => {
+    const { events, runner, execute } = mockConnection();
+    const check = jest
+        .spyOn(localScopeModule, 'verifyLocalMigrationScope')
+        .mockImplementation(async () => {
+            events.push('scope');
+            throw new Error('artifact changed');
+        });
+    await expect(
+        applyMigrations(input, undefined, approvedScope),
+    ).rejects.toThrow('Approved Local migration scope changed');
+    expect(check).toHaveBeenCalledWith(runner, approvedScope, [
+        'InitSchema1772654285985',
+    ]);
+    expect(execute).not.toHaveBeenCalled();
+    expect(events).toEqual([
+        'connect',
+        'begin',
+        'verify session',
+        'lock',
+        'scope',
+        'rollback',
+        'release',
+        'disconnect',
+    ]);
+});
+
+test('checks the applied batch before committing the Local migration transaction', async () => {
+    const { events, execute } = mockConnection();
+    jest.spyOn(
+        localScopeModule,
+        'verifyLocalMigrationScope',
+    ).mockResolvedValue();
+    execute.mockResolvedValueOnce([
+        {
+            name: 'InitSchema1772654285985',
+            timestamp: 1772654285985,
+        } as Awaited<
+            ReturnType<MigrationExecutor['executePendingMigrations']>
+        >[number],
+    ]);
+    await expect(
+        applyMigrations(input, undefined, approvedScope),
+    ).resolves.toBe(1);
+    expect(events).toContain('commit');
+});
+
+test('preserves the current Production rejection with or without a Local approval scope', async () => {
+    const initialize = jest.spyOn(DataSource.prototype, 'initialize');
+    const production = {
+        ...input,
+        APP_ENV: 'production',
+        NODE_ENV: 'production',
+    };
+    await expect(applyMigrations(production)).rejects.toThrow(
+        'environment is not enabled',
+    );
+    await expect(
+        applyMigrations(production, undefined, approvedScope),
+    ).rejects.toThrow('environment is not enabled');
+    expect(initialize).not.toHaveBeenCalled();
 });

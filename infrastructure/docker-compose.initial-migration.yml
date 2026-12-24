@@ -1,0 +1,12 @@
+services:
+    migration:
+        image: ${DOSHKA_LOCAL_MIGRATION_IMAGE:?required}
+        environment:
+            DOSHKA_LOCAL_MIGRATION_SCOPE: ${DOSHKA_LOCAL_MIGRATION_SCOPE:?required}
+        command:
+            - /bin/sh
+            - -ec
+            - |
+                MIGRATION_DATABASE_URL="$$(cat /run/secrets/migration_database_url)"
+                export MIGRATION_DATABASE_URL
+                exec node dist/infrastructure/config/migration-cli.js --approved-local-batch

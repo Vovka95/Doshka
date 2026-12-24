@@ -5,6 +5,7 @@ const { createInterface } = require('node:readline/promises');
 const { parseEnv } = require('node:util');
 const { doctor } = require('./local-doctor.cjs');
 const { provisionLocal } = require('./local-provision.cjs');
+const { manageSchema } = require('./local-initial-schema.cjs');
 const { installationKey, reservedBindings, prepareManaged, validateManagedSettings } = require('./local-managed-config.cjs');
 
 const root = resolve(__dirname, '..');
@@ -159,7 +160,7 @@ function setupTarget(env) {
     return { context, endpoint, daemon };
 }
 
-function setupConfiguration() {
+function setupConfiguration(report = true) {
     const env = dockerEnvironment();
     const { context, daemon } = setupTarget(env);
     const query = (args) => run('docker', ['--context', context, ...args], env, true);
@@ -174,20 +175,31 @@ function setupConfiguration() {
             }
         },
     });
-    console.log('Managed Local configuration prepared. PostgreSQL provisioning and schema preparation are still required.');
+    if (report) {
+        console.log('Managed Local configuration prepared. PostgreSQL provisioning and schema preparation are still required.');
+    }
     return 0;
+}
+
+function managedOperation(action) {
+    const env = dockerEnvironment();
+    return manageSchema({ root, envFile, project, env, readTarget: () => setupTarget(env) }, action);
 }
 
 async function main() {
     const [command, ...args] = process.argv.slice(2);
     if (command === 'setup') {
         validateOverrides();
+        if (args.length === 0) {
+            setupConfiguration(false);
+            return managedOperation('setup');
+        }
         if (args.length === 1 && args[0] === '--provision-only') {
             const env = dockerEnvironment();
             return provisionLocal({ root, envFile, project, env, readTarget: () => setupTarget(env) });
         }
         if (args.length !== 1 || args[0] !== '--config-only') {
-            throw new Error('Use npm run docker:setup -- --config-only or --provision-only. Full Local setup is not available yet.');
+            throw new Error('Use npm run docker:setup, or select --config-only or --provision-only.');
         }
         return setupConfiguration();
     }
@@ -201,6 +213,9 @@ async function main() {
 
     const settings = loadSettings();
     const managed = Object.hasOwn(settings, installationKey);
+    if (managed && ['dev', 'stop', 'migration:run'].includes(command)) {
+        return managedOperation(command);
+    }
     if (managed && !['build', 'build:no-cache', 'ps', 'logs'].includes(command)) {
         throw new Error('Managed Local configuration is prepared only. Complete the approved provisioning workflow before using this command.');
     }

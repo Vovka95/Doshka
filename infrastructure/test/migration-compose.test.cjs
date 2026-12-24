@@ -10,7 +10,7 @@ const manual = 'infrastructure/docker-compose.manual.yml';
 const overlay = 'infrastructure/docker-compose.migration.yml';
 const canary = 'synthetic-migration-credential';
 
-function composeConfig(files, profiles = [], credential) {
+function composeConfig(files, profiles = [], credential, scoped = {}) {
     const output = execFileSync(
         'docker',
         [
@@ -41,6 +41,7 @@ function composeConfig(files, profiles = [], credential) {
                 PGADMIN_EMAIL: 'admin@example.invalid',
                 PGADMIN_PASSWORD: 'synthetic_pgadmin_password',
                 ...(credential && { MIGRATION_DATABASE_URL: credential }),
+                ...scoped,
             },
         },
     );
@@ -71,6 +72,23 @@ test('ordinary startup uses the base config and never includes Migration', () =>
     assert.ok(services.pgadmin.volumes.some(({ target }) => target === '/pgadmin4/pgpass'));
     assert.equal(services.doshka_web_api.environment.DOSHKA_MANAGED_RUNTIME, undefined);
     assert.equal(composeConfig([base, overlay]).services.migration, undefined);
+});
+
+test('the managed batch overlay selects the exact image and keeps the credential out of the rendered model', () => {
+    const image = 'sha256:' + 'a'.repeat(64);
+    const scope = JSON.stringify({ image, pending: ['InitSchema1772654285985'] });
+    const { services, secrets } = composeConfig(
+        [base, overlay, 'infrastructure/docker-compose.initial-migration.yml'],
+        ['migration'],
+        canary,
+        { DOSHKA_LOCAL_MIGRATION_IMAGE: image, DOSHKA_LOCAL_MIGRATION_SCOPE: scope },
+    );
+    assert.equal(services.migration.image, image);
+    assert.equal(services.migration.environment.DOSHKA_LOCAL_MIGRATION_SCOPE, scope);
+    assert.match(services.migration.command.at(-1), /migration-cli\.js --approved-local-batch/);
+    assert.equal(services.doshka_web_api.environment.DOSHKA_LOCAL_MIGRATION_SCOPE, undefined);
+    assert.equal(services.doshka_web_client.environment.DOSHKA_LOCAL_MIGRATION_SCOPE, undefined);
+    assert.equal(secrets.migration_database_url.environment, 'MIGRATION_DATABASE_URL');
 });
 
 test('the explicit command selects a one-shot service with its own credential', () => {

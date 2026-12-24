@@ -15,6 +15,8 @@ const reservedBindings = [
     'DOSHKA_PGADMIN_SECRET',
     'DOSHKA_RUNTIME_CONFIG_SECRET',
     'DOSHKA_PGADMIN_PRESET',
+    'DOSHKA_LOCAL_MIGRATION_IMAGE',
+    'DOSHKA_LOCAL_MIGRATION_SCOPE',
 ];
 const credentialKeys = ['admin', 'migration', 'runtime', 'pgadmin', 'accessSigning', 'refreshSigning'];
 const installationPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -172,6 +174,7 @@ async function withProvisioningRecord({ root, envFile, daemon, project }, operat
             settings, record,
             intent: checkpoint('provision-intent'),
             cluster: checkpoint('cluster-id'),
+            migrationIntent: checkpoint('migration-intent'),
             verify() {
                 const current = readLocalSettings(envFile);
                 if (!current || legacyFilesPresent(root)
