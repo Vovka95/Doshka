@@ -118,9 +118,10 @@ def github_gate(stage, env):
     elif stage == "execution":
         if scope_digest != env.get("APPROVED_SCOPE_DIGEST"):
             raise Denied("Execution scope differs from the scope published for review.")
-        print("Dispatch scope revalidated. Live integration is disabled in CI.1.")
+        print("Dispatch scope revalidated.")
     else:
         raise Denied("Unknown dispatch stage.")
+    return scope
 
 
 def terminal_frame(phase, observed):

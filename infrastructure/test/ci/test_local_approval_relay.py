@@ -96,7 +96,7 @@ class DispatchTest(unittest.TestCase):
             env["APPROVED_SCOPE_DIGEST"] = output.read_text().strip().split("=", 1)[1]
             with patch.object(gate, "git", side_effect=replies), patch("builtins.print") as report:
                 gate.github_gate("execution", env)
-                report.assert_called_once_with("Dispatch scope revalidated. Live integration is disabled in CI.1.")
+                report.assert_called_once_with("Dispatch scope revalidated.")
             for change in (
                 {"GITHUB_RUN_ID": "124"}, {"APPROVED_SCOPE_DIGEST": SHA},
                 {"DISPATCH_INPUTS": json.dumps({**INPUTS, "mode": "manual-compatibility"})},
