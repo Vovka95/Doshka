@@ -33,6 +33,7 @@ services:
               target: /pgadmin4/local-servers.json
         secrets:
             - source: local_pgadmin_password
+              uid: "5050"
               mode: 0400
 
 secrets:

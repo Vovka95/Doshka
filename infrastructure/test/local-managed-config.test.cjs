@@ -255,6 +255,10 @@ test('managed Compose mounts each credential only for its intended consumer', ()
     assert.equal(managed.services.database.environment.POSTGRES_PASSWORD, undefined);
     assert.equal(managed.services.database.environment.POSTGRES_HOST_AUTH_METHOD, 'scram-sha-256');
     assert.equal(managed.services.pgadmin.environment.PGADMIN_DEFAULT_PASSWORD, undefined);
+    assert.equal(managed.services.pgadmin.environment.PGADMIN_DEFAULT_PASSWORD_FILE, '/run/secrets/local_pgadmin_password');
+    assert.equal(managed.secrets.local_pgadmin_password.environment, 'DOSHKA_PGADMIN_SECRET');
+    assert.equal(managed.services.pgadmin.secrets[0].uid, '5050');
+    assert.equal(managed.services.pgadmin.user, undefined);
     assert.equal(managed.services.pgadmin.volumes.some(({ target }) => target === '/pgadmin4/pgpass'), false);
     assert.equal(managed.services.pgadmin.environment.PGADMIN_SERVER_JSON_FILE, '/pgadmin4/local-servers.json');
     assert.equal(managed.services.pgadmin.environment.PGADMIN_REPLACE_SERVERS_ON_STARTUP, undefined);
