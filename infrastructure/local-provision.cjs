@@ -1,6 +1,7 @@
 const { spawnSync } = require('node:child_process');
 const { readFileSync } = require('node:fs');
 const { isIPv4 } = require('node:net');
+const { constants: { signals } } = require('node:os');
 const { join } = require('node:path');
 const { createInterface } = require('node:readline/promises');
 const { setTimeout: delay } = require('node:timers/promises');
@@ -12,6 +13,27 @@ const migrationRole = 'doshka_migration';
 const composeFiles = ['infrastructure/docker-compose.yml', 'infrastructure/docker-compose.managed.yml'];
 const terminalStates = ['created', 'exited', 'running'];
 const preflightFailure = 'Local resources could not be verified. Keep all volumes and use the operator recovery procedure.';
+
+// Treat child output as untrusted. Only fixed descriptions may leave this boundary.
+const composeFailures = [
+    [/unknown (?:shorthand )?flag:|flag provided but not defined:/i, 'Unsupported Compose argument.'],
+    [/network [^\r\n]{1,512}has active endpoints/i, 'Active endpoints prevented network removal.'],
+    [/no such image:|pull access denied|pull policy|image [^\r\n]{1,512}not found/i, 'Image unavailable or pull denied.'],
+    [/cannot create secret|failed to (?:create|inject|mount) secret|secret [^\r\n]{1,512}(?:not found|is missing)/i, 'Secret delivery failed.'],
+];
+
+function composeFailure({ error, status, signal, stderr }) {
+    const details = [];
+    if (Number.isInteger(status)) details.push(`Exit status ${status}.`);
+    if (Object.hasOwn(signals, signal)) details.push(`Signal ${signal}.`);
+    if (error?.code === 'ETIMEDOUT') details.push('Compose timed out.');
+    else if (error?.code === 'ENOBUFS') details.push('Compose output exceeded the buffer limit.');
+    else if (!error) {
+        const match = composeFailures.find(([pattern]) => pattern.test(stderr ?? ''));
+        if (match) details.push(match[1]);
+    }
+    return details.join(' ');
+}
 
 function pgAdminPreset(admin, database) {
     return JSON.stringify({ Servers: { 1: {
@@ -135,15 +157,20 @@ function dockerProvisioning({ root, project, env, target, readTarget, allowAppli
     const networkName = project + '_default';
     const fail = (message) => new Error(message);
     function docker(args, message, { bindings = {}, input, timeout = 5000 } = {}) {
+        const compose = args[0] === 'compose';
         const result = spawnSync('docker', ['--host', target.endpoint, ...args], {
             cwd: root,
             env: { ...endpointEnvironment, ...bindings },
             input,
             encoding: 'utf8',
             timeout,
-            stdio: ['pipe', 'pipe', 'ignore'],
+            maxBuffer: 1024 * 1024,
+            stdio: ['pipe', 'pipe', compose ? 'pipe' : 'ignore'],
         });
-        if (result.error || result.status !== 0) throw fail(message);
+        if (result.error || result.status !== 0) {
+            const detail = compose && composeFailure(result);
+            throw fail(detail ? `${message} ${detail}` : message);
+        }
         return result.stdout.trim();
     }
     const metadata = (args) => docker(args, preflightFailure);

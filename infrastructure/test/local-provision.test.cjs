@@ -208,6 +208,48 @@ if (args[2] === 'exec') {
     ]);
 });
 
+test('Compose failures expose only process metadata and fixed diagnostic categories', (t) => {
+    const bin = fs.mkdtempSync(path.join(tmpdir(), 'doshka-compose-errors-'));
+    t.after(() => fs.rmSync(bin, { recursive: true, force: true }));
+    fs.writeFileSync(path.join(bin, 'docker'), `#!${process.execPath}
+const mode = process.env.MODE;
+console.error(process.argv.at(-1), process.env.MIGRATION_DATABASE_URL, process.env.DETAIL);
+console.log('  synthetic-stdout  ');
+if (mode === 'signal') process.kill(process.pid, 'SIGTERM');
+else if (mode === 'timeout') setTimeout(() => {}, 10000);
+else if (mode === 'overflow') process.stderr.write('x'.repeat(2 * 1024 * 1024));
+else if (mode !== 'success') process.exitCode = 17;
+`, { mode: 0o700 });
+    const adapter = dockerProvisioning({
+        root: path.resolve(__dirname, '../..'), project: 'infrastructure',
+        env: { PATH: bin }, target, readTarget: () => target,
+    }, { settings, record, verify() {} });
+    const run = (mode, detail = 'synthetic-secret-content') => adapter.docker(
+        ['compose', 'synthetic-argument'], 'Compose failed.', {
+            bindings: { MODE: mode, DETAIL: detail, MIGRATION_DATABASE_URL: 'postgresql://user:synthetic-password@fixture/db' },
+            timeout: mode === 'timeout' ? 250 : 5000,
+        },
+    );
+    for (const [stderr, expected] of [
+        ['unknown flag: --synthetic-token', 'Unsupported Compose argument.'],
+        ['network synthetic-name has active endpoints (synthetic-id)', 'Active endpoints prevented network removal.'],
+        ['No such image: synthetic-image', 'Image unavailable or pull denied.'],
+        ['pull access denied for synthetic-image', 'Image unavailable or pull denied.'],
+        ['cannot create secret "synthetic-secret-content"', 'Secret delivery failed.'],
+        ['unknown failure: synthetic-secret-content', ''],
+    ]) {
+        assert.throws(() => run('failure', stderr), {
+            message: `Compose failed. Exit status 17.${expected ? ' ' + expected : ''}`,
+        });
+    }
+    assert.throws(() => run('signal'), { message: 'Compose failed. Signal SIGTERM.' });
+    assert.throws(() => run('timeout'), { message: /^Compose failed\. (?:Signal SIGTERM\. )?Compose timed out\.$/ });
+    assert.throws(() => run('overflow'), {
+        message: /^Compose failed\. (?:Exit status \d+\. )?(?:Signal SIGTERM\. )?Compose output exceeded the buffer limit\.$/,
+    });
+    assert.equal(run('success', 'unknown flag: --synthetic-token'), 'synthetic-stdout');
+});
+
 test('Docker inventory rejects a mismatched installation label or database mount', (t) => {
     const bin = fs.mkdtempSync(path.join(tmpdir(), 'doshka-inventory-test-'));
     t.after(() => fs.rmSync(bin, { recursive: true, force: true }));
