@@ -34,6 +34,21 @@ SOURCE = Path("webApi/src/migrations/1772654285985-InitSchema.ts")
 MIGRATION_DIR = "/app/webApi/dist/migrations"
 COMPILED = "1772654285985-InitSchema.js"
 TRUSTED_SQL = Path(__file__).resolve().with_name("sql")
+# Compose run has no --no-build. Remove inherited build targets even if a local image disappears.
+PROBE_OVERRIDE = """services:
+  migration:
+    build: !reset null
+    image: postgres:16
+    network_mode: none
+  doshka_web_api:
+    build: !reset null
+    image: postgres:16
+    network_mode: none
+"""
+MANUAL_RUN_OVERRIDE = """services:
+  migration:
+    build: !reset null
+"""
 SECRET_FILES = {"database": "local_database_admin", "pgadmin": "local_pgadmin_password",
                 "doshka_web_api": "local_runtime_config"}
 KEYS = {"admin", "migration", "runtime", "pgadmin", "accessSigning", "refreshSigning"}
@@ -607,15 +622,12 @@ print(json.dumps([[r['id'], r['name'], r['host'], r['port'], r['maintenance_db']
             require("doshka_web_api" not in containers and "doshka_web_client" not in containers,
                     "Prerequisite setup started application containers.")
         # Use a cached data-service image to check the real Migration Compose mount without starting its executor.
-        override = self.home / "migration-probe.json"
+        override = self.home / "migration-probe.yml"
         if not override.exists():
-            private_write(override, json.dumps({"services": {
-                service: {"image": "postgres:16", "network_mode": "none"}
-                for service in ("migration", "doshka_web_api")
-            }}))
+            private_write(override, PROBE_OVERRIDE)
         actual = self.docker(
             "Isolated Migration secret delivery", *self.compose(".managed", ".migration"), "-f", str(override),
-            "run", "--rm", "--no-deps", "--no-build", "--pull", "never", "-T", "--entrypoint", "sh", "migration",
+            "run", "--rm", "--no-deps", "--pull", "never", "-T", "--entrypoint", "sh", "migration",
             "-ec", 'test "$(ls -1 /run/secrets)" = migration_database_url && cat /run/secrets/migration_database_url',
             bindings=self.bindings(), allowed=("migration",),
         )
@@ -623,7 +635,7 @@ print(json.dumps([[r['id'], r['name'], r['host'], r['port'], r['maintenance_db']
         if not apps:
             actual = self.docker(
                 "Isolated Runtime secret delivery", *self.compose(".managed", ".migration"), "-f", str(override),
-                "run", "--rm", "--no-deps", "--no-build", "--pull", "never", "-T", "--entrypoint", "sh",
+                "run", "--rm", "--no-deps", "--pull", "never", "-T", "--entrypoint", "sh",
                 "doshka_web_api", "-ec",
                 'test "$(ls -1 /run/secrets)" = local_runtime_config && cat /run/secrets/local_runtime_config',
                 bindings=self.bindings(), allowed=allowed["doshka_web_api"],
@@ -664,8 +676,10 @@ print(json.dumps([[r['id'], r['name'], r['host'], r['port'], r['maintenance_db']
         batch.update(initial=True, pending=[INITIAL])
         bindings = {**self.settings(), "MIGRATION_DATABASE_URL": self.db_url("migration"),
                     "DOSHKA_LOCAL_MIGRATION_IMAGE": scope["image"], "DOSHKA_LOCAL_MIGRATION_SCOPE": json.dumps(batch)}
+        override = self.home / "manual-run.yml"
+        private_write(override, MANUAL_RUN_OVERRIDE)
         applied = self.docker("Approved manual fixture migration", *self.compose(".migration", ".initial-migration"),
-                              "run", "--rm", "-T", "--no-deps", "--no-build", "--pull", "never", "migration",
+                              "-f", str(override), "run", "--rm", "-T", "--no-deps", "--pull", "never", "migration",
                               bindings=bindings, timeout=90)
         require("Migrations applied: 1" in applied, "Manual fixture did not apply exactly one migration.")
         require(self.scope["authorizations"].get("grant-runtime") is True, "Manual fixture grants were not authorized.")
