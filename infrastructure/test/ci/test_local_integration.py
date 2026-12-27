@@ -15,7 +15,7 @@ from unittest.mock import Mock, call, patch
 
 from local_approval_relay import Denied, PHASES
 from local_integration import (
-    APP_IMAGES, COMPILED, MIGRATION_IMAGE, SETUP_TERMINAL_LIMIT, Scenario, VOLUMES,
+    APP_IMAGES, COMPILED, KEYS, MIGRATION_IMAGE, SECRET_FILES, SETUP_TERMINAL_LIMIT, Scenario, VOLUMES,
     classify_setup_terminal, compiled_digest,
 )
 
@@ -183,6 +183,59 @@ class TrustedEvidenceTest(unittest.TestCase):
         sql = self.scenario.database.call_args.args[0]
         self.assertIn("pg_control_system()", sql)
         self.assertNotIn("CANDIDATE_SQL", sql)
+
+    def test_isolated_runs_use_only_cached_postgres_and_dedicated_secrets(self):
+        scenario = self.scenario
+        scenario.credentials = {key: "synthetic-" + key for key in KEYS}
+        scenario.owned = Mock(return_value=({}, {}))
+        scenario.images = Mock(return_value={})
+        scenario.bindings = Mock(return_value={"fixture": "synthetic"})
+        rendered = json.dumps({"secrets": [*SECRET_FILES.values(), "migration_database_url"]})
+        scenario.docker = Mock(side_effect=[rendered, scenario.db_url("migration"), scenario.runtime_config().strip()])
+        with patch.object(Path, "glob", return_value=[]):
+            scenario.verify_bindings(False)
+        override = self.root / "migration-probe.yml"
+        prefix = [*scenario.compose(".managed", ".migration"), "-f", str(override),
+                  "run", "--rm", "--no-deps", "--pull", "never", "-T", "--entrypoint", "sh"]
+        expected = []
+        for label, service, secret, allowed in (
+            ("Migration", "migration", "migration_database_url", ("migration",)),
+            ("Runtime", "doshka_web_api", "local_runtime_config", ("runtime", "accessSigning", "refreshSigning")),
+        ):
+            self.assertIn(f"  {service}:\n    build: !reset null\n    image: postgres:16\n    network_mode: none\n",
+                          override.read_text())
+            expected.append(call(f"Isolated {label} secret delivery", *prefix, service, "-ec",
+                                 f'test "$(ls -1 /run/secrets)" = {secret} && cat /run/secrets/{secret}',
+                                 bindings=scenario.bindings(), allowed=allowed))
+        self.assertEqual(scenario.docker.call_args_list[1:], expected)
+
+    def test_manual_run_keeps_approved_image_and_stops_before_unauthorized_grants(self):
+        from test_local_approval_relay import MIGRATION
+
+        scenario = self.scenario
+        scenario.manual = True
+        scenario.scope["authorizations"] = {"provision": True, "migrate": True}
+        for directory in ("infrastructure", "webApi"):
+            (self.root / directory).mkdir()
+        scenario.fresh = Mock()
+        scenario.npm = Mock()
+        scenario.database = Mock(side_effect=["1", "fresh 12345", ""])
+        scenario.schema = Mock(return_value={"cluster": "12345", "state": "unapplied"})
+        scenario.target = Mock()
+        scenario.owned = Mock(return_value=({}, {}))
+        scenario.schema_scope = Mock(return_value=MIGRATION)
+        scenario.docker = Mock(side_effect=["", "Migrations applied: 1"])
+        with self.assertRaisesRegex(Denied, "grants were not authorized"):
+            scenario.manual_fixture()
+        build, run = scenario.docker.call_args_list
+        self.assertEqual(build.args[1:], (*scenario.compose(".migration"), "build", "migration"))
+        override = self.root / "manual-run.yml"
+        self.assertEqual(override.read_text(), "services:\n  migration:\n    build: !reset null\n")
+        self.assertEqual(run.args[1:], (*scenario.compose(".migration", ".initial-migration"), "-f", str(override),
+                                        "run", "--rm", "-T", "--no-deps", "--pull", "never", "migration"))
+        bindings = run.kwargs["bindings"]
+        self.assertEqual(bindings["DOSHKA_LOCAL_MIGRATION_IMAGE"], MIGRATION["image"])
+        self.assertEqual(json.loads(bindings["DOSHKA_LOCAL_MIGRATION_SCOPE"])["image"], MIGRATION["image"])
 
     def test_process_inspection_requires_pid_and_scans_both_streams_before_exit_status(self):
         scenario = self.scenario
