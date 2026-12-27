@@ -184,6 +184,37 @@ class TrustedEvidenceTest(unittest.TestCase):
         self.assertIn("pg_control_system()", sql)
         self.assertNotIn("CANDIDATE_SQL", sql)
 
+    def test_process_inspection_requires_pid_and_scans_both_streams_before_exit_status(self):
+        scenario = self.scenario
+        scenario.credentials = {key: f"synthetic-{key}" for key in
+                                ("admin", "pgadmin", "runtime", "accessSigning", "refreshSigning")}
+        scenario.owned = Mock(return_value=({}, {"database": {"Id": "fixture"}}))
+        scenario.env["PATH"] = str(self.root)
+        docker = self.root / "docker"
+        docker.write_text("""#!/bin/sh
+shift 2
+case "$*" in
+    "exec "*"/run/secrets/local_database_admin") echo synthetic-admin ;;
+    "exec "*) echo local_database_admin ;;
+    "logs fixture") ;;
+    "top fixture -eo pid,args")
+        echo "$OUT"
+        echo "$ERR" >&2
+        exit 1 ;;
+    *) echo synthetic-runtime ;;
+esac
+""")
+        docker.chmod(0o700)
+        for stream in ("OUT", "ERR", None):
+            with self.subTest(stream=stream):
+                scenario.env.update(OUT="", ERR="")
+                if stream:
+                    scenario.env[stream] = "synthetic-admin"
+                expected = ("^A synthetic credential crossed" if stream else
+                            "^Container process argument credential check failed")
+                with self.assertRaisesRegex(Denied, expected):
+                    scenario.verify_bindings(False)
+
     def test_approval_subprocess_uses_remaining_prompt_budget(self):
         self.scenario.prompt_deadline = time.monotonic() + 0.05
         with self.assertRaisesRegex(Denied, "timed out"):

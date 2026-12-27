@@ -588,7 +588,7 @@ print(json.dumps([[r['id'], r['name'], r['host'], r['port'], r['maintenance_db']
                                     "cat", "/run/secrets/" + SECRET_FILES[service], allowed=allowed[service])
                 require(value == expected_values[service], "Service credential delivery did not match its dedicated binding.")
             self.docker("Service log credential check", "logs", container["Id"])
-            self.docker("Container process argument credential check", "top", container["Id"], "-eo", "args")
+            self.docker("Container process argument credential check", "top", container["Id"], "-eo", "pid,args")
         files = [*self.compose(".managed", ".migration"), "--profile", "migration"]
         rendered = json.loads(self.docker("Rendered Compose credential check", *files, "config", "--format", "json",
                                           bindings=self.bindings()))
