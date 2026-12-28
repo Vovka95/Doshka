@@ -6,11 +6,14 @@ import pty
 import select
 import shutil
 import signal
+import socket
 import subprocess
 import tarfile
 import tempfile
 import time
 import unittest
+from contextlib import nullcontext
+from http.client import RemoteDisconnected
 from pathlib import Path
 from unittest.mock import Mock, call, patch
 
@@ -368,6 +371,57 @@ esac
         self.scenario.prompt_deadline = time.monotonic() + 0.05
         with self.assertRaisesRegex(Denied, "timed out"):
             self.scenario.command("Synthetic observation", ["/usr/bin/env", "sleep", "2"])
+
+    def test_readiness_recovers_from_transient_response_errors(self):
+        scenario = self.scenario
+        scenario.npm = Mock()
+        scenario.database = Mock(return_value="local-ci@example.invalid")
+        for error in (ConnectionResetError, RemoteDisconnected, socket.timeout):
+            responses = [error("synthetic-secret"), *[nullcontext(Mock(status=200)) for _ in range(3)],
+                         nullcontext(Mock(status=201))]
+            with (self.subTest(error=error), patch("local_integration.HTTP.open", side_effect=responses) as request,
+                  patch("local_integration.time.sleep") as sleep):
+                scenario.app_start("Cold", signup=True)
+                sleep.assert_called_once_with(1)
+                self.assertEqual([c.args[0].get_method() for c in request.call_args_list],
+                                 ["GET", "GET", "GET", "GET", "POST"])
+                self.assertEqual(request.call_args_list[0].args[0].full_url, request.call_args_list[1].args[0].full_url)
+
+    def test_persistent_readiness_errors_exhaust_existing_deadlines(self):
+        scenario = self.scenario
+        scenario.npm = Mock()
+        for check, seconds, error, diagnostic in (
+            (lambda: scenario.app_start("Cold", signup=True), 90, RemoteDisconnected, "Application"),
+            (scenario.pgadmin, 60, socket.timeout, "pgAdmin"),
+        ):
+            with (self.subTest(service=diagnostic), patch("local_integration.time.sleep") as sleep,
+                  patch("local_integration.time.monotonic", side_effect=lambda: sleep.call_count),
+                  patch("local_integration.HTTP.open", side_effect=error("synthetic-secret")) as request):
+                with self.assertRaisesRegex(Denied, rf"^{diagnostic} HTTP readiness failed\.$"):
+                    check()
+                self.assertEqual(request.call_count, seconds)
+                self.assertTrue(all(c.args[0].get_method() == "GET" and c.kwargs["timeout"] == 3
+                                    for c in request.call_args_list))
+
+    def test_signup_transport_failure_is_never_retried(self):
+        scenario = self.scenario
+        scenario.npm = Mock()
+        for error in (ConnectionResetError, RemoteDisconnected, socket.timeout):
+            responses = [nullcontext(Mock(status=200)) for _ in range(3)] + [error("synthetic-secret")]
+            with (self.subTest(error=error), patch("local_integration.HTTP.open", side_effect=responses) as request,
+                  patch("local_integration.time.sleep") as sleep):
+                with self.assertRaises(error):
+                    scenario.app_start("Cold", signup=True)
+                self.assertEqual([c.args[0].get_method() for c in request.call_args_list],
+                                 ["GET", "GET", "GET", "POST"])
+                sleep.assert_not_called()
+
+    def test_unexpected_readiness_oserror_keeps_safe_diagnostic(self):
+        with (patch("local_integration.HTTP.open", side_effect=PermissionError("synthetic-secret")),
+              self.assertRaises(PermissionError) as caught):
+            self.scenario.http("doshka_web_client", "/")
+        self.assertEqual(failure_message(Stage.COLD, caught.exception),
+                         "Local integration failed during cold startup (OSError).")
 
     def test_warm_readiness_requires_a_second_api_write_and_both_rows(self):
         scenario = self.scenario

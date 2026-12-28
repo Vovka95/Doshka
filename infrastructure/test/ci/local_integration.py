@@ -605,6 +605,11 @@ class Scenario:
                 return response.status == expected
         except URLError:
             return False
+        except (ConnectionResetError, socket.timeout):
+            # RemoteDisconnected is a ConnectionResetError. Only readiness GETs can retry.
+            if request.get_method() != "GET":
+                raise
+            return False
 
     def pgadmin(self):
         retry(lambda: self.http("pgadmin", "/misc/ping"), 60, "pgAdmin HTTP readiness failed.")
