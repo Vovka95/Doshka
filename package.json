@@ -12,6 +12,7 @@
         "docker:build": "node infrastructure/local-compose.cjs build",
         "docker:build:no-cache": "node infrastructure/local-compose.cjs build:no-cache",
         "docker:dev": "node infrastructure/local-compose.cjs dev",
+        "docker:reset": "node infrastructure/local-compose.cjs reset",
         "docker:stop": "node infrastructure/local-compose.cjs stop",
         "docker:doctor": "node infrastructure/local-compose.cjs doctor",
         "docker:setup": "node infrastructure/local-compose.cjs setup",

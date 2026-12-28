@@ -203,7 +203,7 @@ async function main() {
         }
         return setupConfiguration();
     }
-    if ((!commands.has(command) && command !== 'doctor') || args.length) {
+    if ((!commands.has(command) && command !== 'doctor' && command !== 'reset') || args.length) {
         throw new Error('Select a supported Local Docker command without additional arguments.');
     }
     validateOverrides();
@@ -213,6 +213,13 @@ async function main() {
 
     const settings = loadSettings();
     const managed = Object.hasOwn(settings, installationKey);
+    if (command === 'reset') {
+        if (!managed) throw new Error('docker:reset requires a verified Managed Local installation.');
+        if (!process.stdin.isTTY || !process.stderr.isTTY) {
+            throw new Error('Local reset requires explicit confirmation in an interactive terminal.');
+        }
+        return managedOperation(command);
+    }
     if (managed && ['dev', 'stop', 'migration:run'].includes(command)) {
         return managedOperation(command);
     }

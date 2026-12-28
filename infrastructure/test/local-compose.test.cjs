@@ -36,7 +36,7 @@ function fixture(t) {
     copyFileSync(path.join(__dirname, '..', 'local-provision.cjs'), path.join(infrastructure, 'local-provision.cjs'));
     copyFileSync(path.join(__dirname, '..', 'local-initial-schema.cjs'), path.join(infrastructure, 'local-initial-schema.cjs'));
     mkdirSync(path.join(infrastructure, 'postgres'));
-    for (const sql of ['local-inventory.sql', 'local-provision.sql', 'local-schema-state.sql', 'local-runtime-grants.sql']) {
+    for (const sql of ['local-inventory.sql', 'local-provision.sql', 'local-schema-state.sql', 'local-runtime-grants.sql', 'local-reset.sql']) {
         copyFileSync(path.join(__dirname, '..', 'postgres', sql), path.join(infrastructure, 'postgres', sql));
     }
     writeFileSync(envFile, settings);
@@ -107,6 +107,7 @@ require('node:fs').appendFileSync(require('node:path').join(__dirname, 'calls.js
 Object.defineProperty(process.stdin, 'isTTY', { value: true });
 Object.defineProperty(process.stderr, 'isTTY', { value: true });
 require('node:readline/promises').createInterface = () => ({
+    once() {},
     question: async (prompt) => {
         console.error(prompt);
         return process.env.FIXTURE_ANSWER;
@@ -167,7 +168,7 @@ test('public startup, shutdown, and database commands use fixed Local arguments'
         assert.deepEqual(result.calls.at(-1), [...compose, ...expected]);
         assert.match(result.stdout, /no migration binding/);
     }
-    assert.equal(scripts['docker:reset'], undefined);
+    assert.equal(scripts['docker:reset'], 'node infrastructure/local-compose.cjs reset');
     assert.equal(scripts['docker:stop:volumes'], undefined);
 });
 
@@ -384,5 +385,27 @@ test('managed installations reject manual-only commands before Docker or browser
         const overlay = command === 'ps' || command === 'logs'
             ? ['-f', 'infrastructure/docker-compose.managed.yml'] : [];
         assert.deepEqual(result.calls.at(-1), [...compose.slice(0, -2), ...overlay, ...args]);
+    }
+});
+
+test('reset requires Managed Local, fixed arguments, a terminal and a verified Local target', (t) => {
+    const local = fixture(t);
+    assert.match(local.run('reset').stderr, /requires a verified Managed Local/);
+    local.removeSettings();
+    const setup = local.run('setup', { args: ['--config-only'], setup: {} });
+    assert.equal(setup.status, 0, setup.stderr);
+    for (const [options, reason] of [
+        [{}, /interactive terminal/],
+        [{ args: ['--force'] }, /without additional arguments/],
+        [{ env: { APP_ENV: 'test' } }, /Unset APP_ENV/],
+        [{ env: { APP_ENV: 'production' } }, /Unset APP_ENV/],
+        [{ env: { DOCKER_HOST: 'tcp:\/\/remote' } }, /Unset DOCKER_HOST/],
+        [{ answer: 'yes', endpoint: 'tcp://remote' }, /local Unix socket/],
+        [{ answer: 'yes', setup: {} }, /volume is missing or changed/],
+    ]) {
+        const result = local.run('reset', options);
+        assert.equal(result.status, 1, result.stderr);
+        assert.match(result.stderr, reason);
+        assert.ok(result.calls.every((args) => !args.some((arg) => ['exec', 'up', 'run', 'down', 'start'].includes(arg))));
     }
 });
