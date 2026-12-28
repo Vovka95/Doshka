@@ -17,7 +17,7 @@ Use the exact lowercase values. The launching process selects the environment be
 
 ## Local sources and precedence
 
-1. The root Docker scripts use [infrastructure/.env.example](../../infrastructure/.env.example) as the template for `infrastructure/.env`. The runner reads that file with Node’s `util.parseEnv` and supplies only the listed Compose inputs. Values are literal. Unset inherited Compose controls and any shell bindings for the listed inputs before running the commands.
+1. For manual installations, the root Docker scripts use [infrastructure/.env.example](../../infrastructure/.env.example) as the template for `infrastructure/.env`. The runner reads that file with Node’s `util.parseEnv` and supplies only the listed Compose inputs. Values are literal. Unset inherited Compose controls and any shell bindings for the listed inputs before running the commands.
 2. Compose explicitly maps each service's inputs. Root Docker commands combine the common Compose file with the [manual bindings](../../infrastructure/docker-compose.manual.yml) for manually configured installations. Existing bind mounts expose `webApi` at `/app/webApi` and `webClient` at `/app/webClient`.
 3. [Runtime loading](../../webApi/src/infrastructure/config/environment.config.ts) resolves `webApi/.env.backend` from the source or compiled configuration module. [Frontend loading](../../webClient/config/load-public-config.ts) resolves `webClient/.env.frontend` relative to the loader module. The expected container paths are `/app/webApi/.env.backend` and `/app/webClient/.env.frontend`.
 4. Both loaders accept files only in Local. They use Node's `util.parseEnv` without variable expansion. Process values win, including blanks. Conflicting file identities fail. An absent file is allowed if the process supplies all required values. Read or parse failures stop initialization. Use a Node version with `parseEnv` for file loading. Vite's automatic dotenv loading is disabled.
@@ -37,21 +37,24 @@ Replace all angle-bracket placeholders. Use the fixed frontend and API ports and
 
 Run the npm commands from the repository root using Docker Compose and a Node.js version that provides `util.parseEnv`. The runner selects the `infrastructure` Compose project and the repository’s base file. It checks the active Docker context for a local Unix socket, pins that context, rejects `DOCKER_HOST`, `COMPOSE_*` overrides and non-Local application identities, and requires `DATABASE_NAME=doshka_local`. The Local socket is a prerequisite. Independently verify that it belongs to the intended Local daemon, especially if a socket is forwarded. Use one checkout at a time for this project on a daemon.
 
-| Command | Effect |
-| --- | --- |
-| `npm run docker:dev` | Starts the base stack detached and uses the existing prepared database. The migration overlay is excluded. |
-| `npm run docker:stop` | Takes down the containers and network. The PostgreSQL and pgAdmin named volumes persist. |
-| `npm run docker:ps` / `npm run docker:logs` | Lists services / follows service logs. |
-| `npm run docker:doctor` | Reports Local prerequisite, configuration, and Docker metadata checks. |
-| `npm run docker:setup` | Prepares a managed Local installation with separate provisioning, migration, and grant confirmations. |
-| `npm run docker:setup -- --config-only` | Prepares managed configuration for a verified new installation. It only writes missing configuration and credential files. |
-| `npm run docker:setup -- --provision-only` | Prepares managed PostgreSQL prerequisites and pgAdmin after exact-target confirmation. |
-| `npm run docker:build` / `npm run docker:build:no-cache` | Builds Local application images with the normal cache / with the cache disabled. |
-| `npm run docker:db:start` | Starts just PostgreSQL for separately authorized provisioning. |
-| `npm run docker:db` | Opens `psql` in the `database` service with its configured initialization login and database. Keep SQL within your authorized operation. |
-| `npm run docker:webApi` / `npm run docker:webClient` | Opens a shell in the selected running application service. |
-| `npm run docker:pgAdmin` | Opens the configured Local pgAdmin URL on macOS. |
-| `npm run docker:migration:run` | Runs the dedicated Migration service only after separate authorization and target verification. |
+Choose the command for your installation mode. Managed setup creates its own settings and credential record. Completing setup does not enable manual-only helpers. Keep the installation ID and credential record intact.
+
+| Command | Availability | Effect |
+| --- | --- | --- |
+| `npm run docker:dev` | Both | Starts the base stack detached and uses the existing prepared database. The migration overlay is excluded. |
+| `npm run docker:stop` | Both | Takes down the containers and network. The PostgreSQL and pgAdmin named volumes persist. |
+| `npm run docker:ps` / `npm run docker:logs` | Both | Lists services / follows service logs. |
+| `npm run docker:doctor` | Both | Reports Local prerequisite, configuration, and Docker metadata checks. |
+| `npm run docker:setup` | Managed | Prepares a managed Local installation with separate provisioning, migration, and grant confirmations. |
+| `npm run docker:setup -- --config-only` | Managed | Prepares managed configuration for a verified new installation. It only writes missing configuration and credential files. |
+| `npm run docker:setup -- --provision-only` | Managed | Prepares managed PostgreSQL prerequisites and pgAdmin after exact-target confirmation. |
+| `npm run docker:build` / `npm run docker:build:no-cache` | Both | Builds Local application images with the normal cache / with the cache disabled. |
+| `npm run docker:db:start` | Manual only | Starts just PostgreSQL for separately authorized provisioning. |
+| `npm run docker:db` | Manual only | Opens `psql` in the `database` service with its configured initialization login and database. Keep SQL within your authorized operation. |
+| `npm run docker:webApi` / `npm run docker:webClient` | Manual only | Opens a shell in the selected running application service. |
+| `npm run docker:pgAdmin` | Manual only | Opens the configured Local pgAdmin URL on macOS. |
+| `npm run docker:migration:run` | Both | Runs the dedicated Migration service only after separate authorization and target verification. |
+| `npm run docker:maintenance:remove-volumes` | Manual only | Deletes both named volumes after separate authorization and interactive confirmation. |
 
 Compose now derives container names from the project and service names. Use service keys for shell and diagnostics. Before adopting these commands, check the existing stack and volume ownership using the approved old context and Compose project. The previous default project was `infrastructure`. Its `infrastructure_db_data` and `infrastructure_pgadmin_data` volumes are reused when their ownership matches. If you previously used a different project name or checkout, stop and identify its volumes and recovery path before starting the new project. Moving data to a new project is a separate operation. The new project can start with empty volumes if it cannot see the old ones.
 
@@ -92,7 +95,9 @@ Plaintext passwords reach PostgreSQL clients through a private input stream. The
 
 ### Use pgAdmin with a custom PostgreSQL username
 
-On first-time setup, open Local pgAdmin after starting the prepared stack. The preloaded `doshka_db` registration uses `doshka_admin`. If you initialized PostgreSQL with a different administrator username, update the registration before connecting.
+For managed installations, open the configured loopback pgAdmin URL in a browser. Setup generates the registration using the verified administrator identity.
+
+For manual installations, open Local pgAdmin after starting the prepared stack. The preloaded `doshka_db` registration uses `doshka_admin`. If you initialized PostgreSQL with a different administrator username, update the registration before connecting.
 
 If you already have a pgAdmin volume, update the saved registration in place. Changing `DATABASE_USERNAME` in `infrastructure/.env` does not rename a role in the existing PostgreSQL cluster or change the saved pgAdmin registration. Use the approved Local administrator role that actually exists on that cluster. Keep the existing volume and other registrations.
 
@@ -102,7 +107,7 @@ If you already have a pgAdmin volume, update the saved registration in place. Ch
 
 ### Remove Local volumes
 
-The old `docker:reset` and `docker:stop:volumes` scripts have been removed. Use `npm run docker:maintenance:remove-volumes` only with separate destructive-operation authorization. Verify the context, project, volume ownership and impact. Back up the data you need and verify that you can restore it before proceeding. The command requires an interactive terminal and asks you to type both project volume names in an exact confirmation phrase. It takes the stack down and deletes its PostgreSQL and pgAdmin volumes.
+The old `docker:reset` and `docker:stop:volumes` scripts have been removed. Managed installations reject volume removal through the runner. Preserve the volumes and follow [operator recovery](database-role-provisioning.md#recover-from-a-failed-transition). For manual installations, use `npm run docker:maintenance:remove-volumes` only with separate destructive-operation authorization. Verify the context, project, volume ownership and impact. Back up the data you need and verify that you can restore it before proceeding. The command requires an interactive terminal and asks you to type both project volume names in an exact confirmation phrase. It takes the stack down and deletes its PostgreSQL and pgAdmin volumes.
 
 For recovery, restore the approved backups to the intended Local project and check schema compatibility and role grants. For recreation, use the [fresh database provisioning procedure](database-role-provisioning.md), including separately authorized provisioning and migration, and reconfigure pgAdmin as needed. Start the prepared stack explicitly after either procedure.
 
@@ -136,7 +141,9 @@ Both processes require a complete `postgres` or `postgresql` URL with explicit u
 
 Use `npm run migration:run -w webApi` from a dedicated Migration process on the approved Local service network, with the compiled Backend artifact for the reviewed revision. Obtain separate authorization for the exact target and migration batch before running it. Verify the service endpoint and volume identity independently of the connection URL. Supply only the dedicated process bindings described above. The command accepts no arguments. The standalone command supports Local. Disposable Test needs a trusted fixture policy and a same-session fixture check. Production execution remains blocked.
 
-From the repository root, `npm run docker:migration:run` builds the reviewed Backend source and runs the compiled command in a one-shot Compose service. Start and verify the selected database independently first. Use the same Local Compose project and base interpolation settings used for that database. Bind `MIGRATION_DATABASE_URL` from the approved secret store only to the operator's dedicated invocation. Compose mounts it as a service secret and the launcher passes it to the compiled command. Keep it out of Compose dotenv files, Runtime bindings and mounted workspaces. The one-shot service uses the built artifact and removes its container on exit. Check the exit status before granting access or starting the API.
+For managed installations, finish initial setup before using `npm run docker:migration:run` for later reviewed batches. The runner supplies the dedicated Migration credential from the managed store.
+
+For manual installations, `npm run docker:migration:run` from the repository root builds the reviewed Backend source and runs the compiled command in a one-shot Compose service. Start and verify the selected database independently first. Use the same Local Compose project and base interpolation settings used for that database. Bind `MIGRATION_DATABASE_URL` from the approved secret store only to the operator's dedicated invocation. Compose mounts it as a service secret and the launcher passes it to the compiled command. Keep it out of Compose dotenv files, Runtime bindings and mounted workspaces. The one-shot service uses the built artifact and removes its container on exit. Check the exit status before granting access or starting the API.
 
 The command checks the connected database, login and effective role, and access to the `public` application schema. The login must have scoped schema privileges without database ownership, role memberships, cluster administration authority or RLS bypass. The command takes a transaction-scoped advisory lock before invoking TypeORM. The transaction covers both migration history initialization and the pending migration batch. Competing runs of this command fail while that lock is held. Coordinate other schema tools separately. Migrations requiring work outside the transaction need a separately reviewed execution plan.
 
@@ -163,9 +170,9 @@ Use canonical HTTP or HTTPS origins without credentials, paths, trailing slashes
 
 ## Inspect Local authentication email
 
-Before starting the API against an approved Local database, set `MAIL_MODE=capture` and use a synthetic `EMAIL_FROM` such as `sender@example.invalid`. Unset the Resend settings. Use a synthetic account such as `person@example.invalid` for signup or an existing synthetic Local account for password recovery. The API startup log identifies the `Email capture directory`. Each successfully captured message is stored as a private JSON file named for its delivery ID. Its fields are `from`, `to`, `subject`, and rendered `html`.
+Managed setup selects capture mode and a synthetic sender automatically. The managed runner provides no shell helper for inspecting the private mailbox. For a manually configured API, before starting against an approved Local database, set `MAIL_MODE=capture` and use a synthetic `EMAIL_FROM` such as `sender@example.invalid`. Unset the Resend settings. Use a synthetic account such as `person@example.invalid` for signup or an existing synthetic Local account for password recovery. The API startup log identifies the `Email capture directory`. Each successfully captured message is stored as a private JSON file named for its delivery ID. Its fields are `from`, `to`, `subject`, and rendered `html`.
 
-For Compose, run `npm run docker:webApi` from the repository root. In that shell, use `ls` on the logged directory and open the selected `.json` file locally. For a host process, inspect the logged path on the host. Check the message subject and confirm the link targets your approved Local frontend before opening it. Keep message contents and proof links out of shared logs, screenshots, reports, and Git.
+For manual Compose installations, run `npm run docker:webApi` from the repository root. In that shell, use `ls` on the logged directory and open the selected `.json` file locally. For a host process, inspect the logged path on the host. Check the message subject and confirm the link targets your approved Local frontend before opening it. Keep message contents and proof links out of shared logs, screenshots, reports, and Git.
 
 Capture has no listener, forwarding, or provider client. Normal application shutdown removes the mailbox. After a crash, check the logged directory belongs to the stopped API instance, then remove that directory or discard its stopped container. Keep temporary mailboxes private throughout their lifetime.
 

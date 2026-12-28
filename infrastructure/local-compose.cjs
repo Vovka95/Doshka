@@ -217,7 +217,7 @@ async function main() {
         return managedOperation(command);
     }
     if (managed && !['build', 'build:no-cache', 'ps', 'logs'].includes(command)) {
-        throw new Error('Managed Local configuration is prepared only. Complete the approved provisioning workflow before using this command.');
+        throw new Error(`docker:${command} is available only for manually configured Local installations. Managed setup does not enable this command.`);
     }
     const env = { ...(managed ? dockerEnvironment() : process.env), ...settings };
     if (command !== 'migration:run') {

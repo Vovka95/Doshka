@@ -98,6 +98,10 @@ if (args[0] === 'context') {
     console.log(process.env.MIGRATION_DATABASE_URL ? 'migration binding supplied' : 'no migration binding');
 }
 `, { mode: 0o700 });
+    writeFileSync(path.join(directory, 'open'), `#!${process.execPath}
+require('node:fs').appendFileSync(require('node:path').join(__dirname, 'calls.jsonl'),
+    JSON.stringify(['open', ...process.argv.slice(2)]) + '\\n');
+`, { mode: 0o700 });
     const fakeTerminal = path.join(directory, 'fake-terminal.cjs');
     writeFileSync(fakeTerminal, `
 Object.defineProperty(process.stdin, 'isTTY', { value: true });
@@ -153,6 +157,8 @@ test('public startup, shutdown, and database commands use fixed Local arguments'
         ps: ['ps'],
         'db:start': ['up', '-d', 'database'],
         db: ['exec', 'database', 'sh', '-ec', 'exec psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'],
+        webApi: ['exec', 'doshka_web_api', 'sh'],
+        webClient: ['exec', 'doshka_web_client', 'sh'],
     };
     for (const [command, expected] of Object.entries(operations)) {
         assert.equal(scripts[`docker:${command}`], `node infrastructure/local-compose.cjs ${command}`);
@@ -163,6 +169,12 @@ test('public startup, shutdown, and database commands use fixed Local arguments'
     }
     assert.equal(scripts['docker:reset'], undefined);
     assert.equal(scripts['docker:stop:volumes'], undefined);
+});
+
+test('manual pgAdmin opens only the configured Local URL', (t) => {
+    const result = fixture(t).run('pgAdmin');
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(result.calls.at(-1), ['open', 'http://localhost:15050']);
 });
 
 test('migration remains an explicit one-shot command and alone receives its binding', (t) => {
@@ -330,12 +342,6 @@ test('config-only setup dispatches only metadata checks and leaves managed start
         ['volume', 'ls'], ['ps', '-aq'], ['network', 'ls'],
         ['volume', 'ls'], ['ps', '-aq'], ['network', 'ls'],
     ]);
-    for (const command of ['db:start', 'maintenance:remove-volumes']) {
-        const blocked = local.run(command);
-        assert.equal(blocked.status, 1);
-        assert.match(blocked.stderr, /Managed Local configuration is prepared only/);
-        assert.deepEqual(blocked.calls, []);
-    }
     for (const command of ['dev', 'migration:run']) {
         const blocked = local.run(command, { setup: {} });
         assert.equal(blocked.status, 1);
@@ -350,4 +356,23 @@ test('config-only setup dispatches only metadata checks and leaves managed start
     assert.equal(doctor.status, 0, doctor.stdout);
     assert.match(doctor.stdout, /Managed configuration is present. Credential record and provisioning state are unverified/);
     assert.doesNotMatch(doctor.stdout, /webApi\/\.env\.backend is absent/);
+});
+
+test('managed installations reject manual-only commands before Docker or browser dispatch', (t) => {
+    const local = fixture(t);
+    local.removeSettings();
+    const setup = local.run('setup', { args: ['--config-only'], setup: {} });
+    assert.equal(setup.status, 0, setup.stderr);
+    for (const command of ['db:start', 'db', 'webApi', 'webClient', 'pgAdmin', 'maintenance:remove-volumes']) {
+        const blocked = local.run(command);
+        assert.equal(blocked.status, 1);
+        assert.equal(blocked.stderr.trim(),
+            `docker:${command} is available only for manually configured Local installations. Managed setup does not enable this command.`);
+        assert.deepEqual(blocked.calls, []);
+    }
+    for (const [command, args] of [['ps', ['ps']], ['logs', ['logs', '-f']], ['build:no-cache', ['build', '--no-cache']]]) {
+        const result = local.run(command);
+        assert.equal(result.status, 0, result.stderr);
+        assert.deepEqual(result.calls.at(-1), [...compose.slice(0, -2), ...args]);
+    }
 });
