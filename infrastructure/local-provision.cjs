@@ -64,7 +64,19 @@ async function approve(target, record, resources, inventory) {
     }
 }
 
-async function provision({ target, resources, inventory, approve, ensure, apply, auth, ready, assertTarget }, managed) {
+// Docker volume metadata can survive replacement of its contents. Inspect the
+// stopped cluster without invoking the PostgreSQL initialization entrypoint.
+function verifyPinnedDatabase(ops, snapshot, cluster) {
+    ops.assertTarget();
+    ops.inspectCluster(cluster);
+    ops.assertTarget();
+    if (JSON.stringify(snapshot) !== JSON.stringify(ops.resources())) {
+        throw new Error('Local resources changed during the readiness check.');
+    }
+}
+
+async function provision(ops, managed) {
+    const { target, resources, inventory, approve, ensure, apply, auth, ready, assertTarget } = ops;
     const { settings, record, intent, cluster } = managed;
     const initial = resources();
     const authorized = intent.read();
@@ -108,6 +120,7 @@ async function provision({ target, resources, inventory, approve, ensure, apply,
 
     const startDatabase = initial.containers.database?.state !== 'running';
     if (startDatabase) {
+        if (pinned) verifyPinnedDatabase(ops, initial, pinned);
         console.log('Starting managed Local PostgreSQL only.');
         ensure('database', initial.containers.database, status?.admin);
     }
@@ -174,6 +187,25 @@ function dockerProvisioning({ root, project, env, target, readTarget, allowAppli
         return result.stdout.trim();
     }
     const metadata = (args) => docker(args, preflightFailure);
+
+    const imageId = (reference) => {
+        const id = docker(['image', 'inspect', reference, '--format', '{{.Id}}'], 'The reviewed Local image is unavailable.');
+        if (!/^sha256:[0-9a-f]{64}$/.test(id)) throw new Error('The Local image identity could not be verified.');
+        return id;
+    };
+
+    function inspectCluster(cluster) {
+        const control = docker([
+            'run', '--rm', '--pull', 'never', '--network', 'none', '--user', 'postgres', '-e', 'LC_ALL=C',
+            '--mount', `type=volume,source=${project}_db_data,target=/data,readonly,volume-nocopy`,
+            '--entrypoint', 'sh', imageId('postgres:16'), '-ec',
+            'test "$(cat /data/PG_VERSION)" = 16 && exec pg_controldata /data 2>&1',
+        ], 'The existing PostgreSQL data directory could not be verified. It will not be initialized.');
+        // pg_controldata can report a checksum warning alongside a readable ID.
+        if (/warning:/i.test(control) || /^Database system identifier:[ \t]+(\d+)$/m.exec(control)?.[1] !== cluster) {
+            throw new Error('PostgreSQL data directory identity changed. Local startup was blocked.');
+        }
+    }
 
     function resources() {
         const expected = `${project}|${record.id}`;
@@ -350,7 +382,7 @@ function dockerProvisioning({ root, project, env, target, readTarget, allowAppli
         throw fail('Managed pgAdmin did not become ready. Preserve its volume and inspect the Local service diagnostics.');
     }
 
-    return { target, resources, inventory, approve, ensure, apply, auth, ready, assertTarget, docker, psql };
+    return { target, resources, inventory, approve, ensure, apply, auth, ready, assertTarget, docker, psql, imageId, inspectCluster };
 }
 
 async function provisionLocal({ root, envFile, project, env, readTarget }) {
@@ -363,4 +395,4 @@ async function provisionLocal({ root, envFile, project, env, readTarget }) {
     return 0;
 }
 
-module.exports = { dockerProvisioning, pgAdminPreset, provision, provisionLocal };
+module.exports = { dockerProvisioning, pgAdminPreset, provision, provisionLocal, verifyPinnedDatabase };

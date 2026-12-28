@@ -4,7 +4,7 @@ const { join } = require('node:path');
 const { createInterface } = require('node:readline/promises');
 const { setTimeout: delay } = require('node:timers/promises');
 const { managedBindings, withProvisioningRecord } = require('./local-managed-config.cjs');
-const { dockerProvisioning, pgAdminPreset, provision } = require('./local-provision.cjs');
+const { dockerProvisioning, pgAdminPreset, provision, verifyPinnedDatabase } = require('./local-provision.cjs');
 
 const initialMigration = 'InitSchema1772654285985';
 const base = 'infrastructure/docker-compose.yml';
@@ -197,11 +197,6 @@ function schemaOperations(options, managed) {
         ...files.flatMap((file) => ['-f', file]), ...args,
     ], 'The Local Compose operation failed. Verify the Local images and resources before retrying.',
     { bindings: { ...settings, ...bindings }, timeout });
-    const imageId = (reference) => {
-        const id = ops.docker(['image', 'inspect', reference, '--format', '{{.Id}}'], 'The reviewed Local image is unavailable.');
-        if (!imagePattern.test(id)) throw new Error('The Local image identity could not be verified.');
-        return id;
-    };
     function schema(snapshot) {
         const result = ops.psql(snapshot, settings.DATABASE_USERNAME, record.credentials.admin,
             'BEGIN READ ONLY;\n' + stateSql + '\n\\echo :schema_result\nROLLBACK;');
@@ -238,18 +233,7 @@ function schemaOperations(options, managed) {
         },
         async startVerifiedDatabase(snapshot, cluster) {
             if (snapshot.containers.database?.state === 'running') return schema(snapshot);
-            ops.assertTarget();
-            const control = ops.docker([
-                'run', '--rm', '--pull', 'never', '--network', 'none', '--user', 'postgres', '-e', 'LC_ALL=C',
-                '--mount', `type=volume,source=${project}_db_data,target=/data,readonly,volume-nocopy`,
-                '--entrypoint', 'sh', imageId('postgres:16'), '-ec',
-                'test "$(cat /data/PG_VERSION)" = 16 && exec pg_controldata /data',
-            ], 'The existing PostgreSQL data directory could not be verified. It will not be initialized.');
-            if (/^Database system identifier:\s+(\d+)$/m.exec(control)?.[1] !== cluster) {
-                throw new Error('PostgreSQL data directory identity changed. Local startup was blocked.');
-            }
-            ops.assertTarget();
-            if (!same(snapshot, ops.resources())) throw new Error('Local resources changed during the readiness check.');
+            verifyPinnedDatabase(ops, snapshot, cluster);
             ops.ensure('database', snapshot.containers.database, settings.DATABASE_USERNAME);
             return waitSchema();
         },
@@ -258,7 +242,7 @@ function schemaOperations(options, managed) {
                 console.log('Building the Local Migration artifact without credentials.');
                 compose([base, migrationFile], ['build', 'migration'], {}, 600000);
             }
-            const image = imageId(pinnedImage ?? `${project}-migration:latest`);
+            const image = ops.imageId(pinnedImage ?? `${project}-migration:latest`);
             if (pinnedImage && image !== pinnedImage) throw new Error('The approved Local image changed.');
             const text = ops.docker([
                 'run', '--rm', '--pull', 'never', '--network', 'none', '--read-only', '-e', 'APP_ENV=local',
@@ -271,7 +255,7 @@ function schemaOperations(options, managed) {
             }
         },
         migrate(scope) {
-            if (imageId(scope.image) !== scope.image) throw new Error('The approved Local image changed.');
+            if (ops.imageId(scope.image) !== scope.image) throw new Error('The approved Local image changed.');
             console.log('Applying the approved Local migration batch.');
             const result = compose([base, migrationFile, scopedFile], ['run', '--rm', '--no-deps', '--pull', 'never', 'migration'], {
                 ...managedBindings(record, 'migration'),

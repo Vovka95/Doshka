@@ -87,6 +87,87 @@ test('fresh provisioning confirms and revalidates before initialization and each
     assert.equal(managed.cluster.read(), '123456\nverified-volume');
 });
 
+function stoppedFixture() {
+    const local = fixture({ withDatabase: true, pinned: '123456', state: 'provisioned' });
+    local.resources.containers.database = { ...dbc, state: 'exited' };
+    return local;
+}
+
+// Exercise the actual probe shell with only synthetic version and control files.
+function controlFixture(t) {
+    const bin = fs.mkdtempSync(path.join(tmpdir(), 'doshka-control-'));
+    t.after(() => fs.rmSync(bin, { recursive: true, force: true }));
+    const write = (name, value) => fs.writeFileSync(path.join(bin, name), value, { mode: 0o700 });
+    write('docker', `#!/bin/sh
+case "$3" in
+    image) echo 'sha256:${'a'.repeat(64)}' ;;
+    run)
+        for arg do :; done
+        exec /bin/sh -ec "$arg" ;;
+    *) exit 99 ;;
+esac
+`);
+    write('cat', '#!/bin/sh\n[ "$1" = /data/PG_VERSION ] && /bin/cat "$PATH/version"\n');
+    write('pg_controldata', '#!/bin/sh\n[ "$1" = /data ] && /bin/cat "$PATH/control"\n');
+    const adapter = dockerProvisioning({
+        root: path.resolve(__dirname, '../..'), project: record.project,
+        env: { PATH: bin }, target, readTarget: () => target,
+    }, { record, settings, verify() {} });
+    return { write, inspectCluster: adapter.inspectCluster };
+}
+
+test('pinned provisioning blocks empty, incompatible and damaged data before startup', async (t) => {
+    const { write, inspectCluster } = controlFixture(t);
+    async function blocked(error) {
+        const { ops, managed, calls } = stoppedFixture();
+        ops.inspectCluster = inspectCluster;
+        await assert.rejects(provision(ops, managed), error);
+        assert.deepEqual(calls, ['approve', 'revalidate', 'revalidate']);
+        assert.equal(managed.cluster.read(), '123456\nverified-volume');
+    }
+    await blocked(/could not be verified/);
+    write('version', '16');
+    await blocked(/could not be verified/);
+    write('version', '15');
+    write('control', 'Database system identifier: 123456');
+    await blocked(/could not be verified/);
+    write('version', '16');
+    for (const output of ['invalid', 'Database system identifier: 999999',
+        'pg_controldata: warning: invalid checksum\nDatabase system identifier: 123456']) {
+        write('control', output);
+        await blocked(/identity changed/);
+    }
+});
+
+test('a verified pinned cluster starts only after inspection and a second resource check', async (t) => {
+    const { write, inspectCluster } = controlFixture(t);
+    write('version', '16\n');
+    write('control', 'Database system identifier: 123456\n');
+    for (const existing of [true, false]) {
+        const { ops, managed, calls, resources } = stoppedFixture();
+        if (!existing) delete resources.containers.database;
+        ops.inspectCluster = (cluster) => {
+            calls.push('inspect');
+            inspectCluster(cluster);
+        };
+        await provision(ops, managed);
+        assert.deepEqual(calls, ['approve', 'revalidate', 'revalidate', 'inspect', 'revalidate',
+            'database', 'auth', 'revalidate', 'pgadmin', 'ready']);
+    }
+});
+
+test('a replaced volume or changed daemon during inspection prevents pinned startup', async () => {
+    for (const change of ['volume', 'daemon']) {
+        const { ops, managed, resources, calls } = stoppedFixture();
+        ops.inspectCluster = () => {
+            if (change === 'volume') resources.volumes.db_data = 'replacement';
+            else ops.assertTarget = () => { throw new Error('daemon changed'); };
+        };
+        await assert.rejects(provision(ops, managed), /resources changed|daemon changed/);
+        assert.ok(calls.every(call => ['approve', 'revalidate'].includes(call)));
+    }
+});
+
 test('an unknown catalog after first startup stops before pinning or applying privileges', async () => {
     const { calls, ops, managed } = fixture({ state: 'unknown' });
     await assert.rejects(provision(ops, managed), /identity or catalog state is unexpected/);

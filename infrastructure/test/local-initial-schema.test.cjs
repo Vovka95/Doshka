@@ -242,6 +242,12 @@ test('stopped PostgreSQL is inspected without its startup entrypoint or credenti
     await assert.rejects(adapter.startVerifiedDatabase({ containers: {} }, '123456'), /identity changed/);
     const calls = readCalls();
     assert.deepEqual(calls.map((args) => args[2]), ['image', 'run']);
+    assert.deepEqual(calls[0].slice(2, 5), ['image', 'inspect', 'postgres:16']);
+    assert.deepEqual(calls[1].slice(2, -1), [
+        'run', '--rm', '--pull', 'never', '--network', 'none', '--user', 'postgres', '-e', 'LC_ALL=C',
+        '--mount', 'type=volume,source=infrastructure_db_data,target=/data,readonly,volume-nocopy',
+        '--entrypoint', 'sh', artifact.image, '-ec',
+    ]);
     assert.ok(calls[1].includes('type=volume,source=infrastructure_db_data,target=/data,readonly,volume-nocopy'));
     assert.match(calls[1].at(-1), /PG_VERSION.*pg_controldata/);
     assert.doesNotMatch(JSON.stringify(calls), /synthetic-secret/);
