@@ -47,9 +47,21 @@ PROBE_OVERRIDE = """services:
     image: postgres:16
     network_mode: none
 """
+# Compose interpolates managed labels before merging overrides. Mirror only
+# the approved initial migration service for the unlabeled manual project.
 MANUAL_RUN_OVERRIDE = """services:
   migration:
     build: !reset null
+    image: ${DOSHKA_LOCAL_MIGRATION_IMAGE:?required}
+    environment:
+      DOSHKA_LOCAL_MIGRATION_SCOPE: ${DOSHKA_LOCAL_MIGRATION_SCOPE:?required}
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        MIGRATION_DATABASE_URL="$$(cat /run/secrets/migration_database_url)"
+        export MIGRATION_DATABASE_URL
+        exec node dist/infrastructure/config/migration-cli.js --approved-local-batch
 """
 SECRET_FILES = {"database": "local_database_admin", "pgadmin": "local_pgadmin_password",
                 "doshka_web_api": "local_runtime_config"}
@@ -742,7 +754,7 @@ print(json.dumps([[r['id'], r['name'], r['host'], r['port'], r['maintenance_db']
                     "DOSHKA_LOCAL_MIGRATION_IMAGE": scope["image"], "DOSHKA_LOCAL_MIGRATION_SCOPE": json.dumps(batch)}
         override = self.home / "manual-run.yml"
         private_write(override, MANUAL_RUN_OVERRIDE)
-        applied = self.docker("Approved manual fixture migration", *self.compose(".migration", ".initial-migration"),
+        applied = self.docker("Approved manual fixture migration", *self.compose(".migration"),
                               "-f", str(override), "run", "--rm", "-T", "--no-deps", "--pull", "never", "migration",
                               bindings=bindings, timeout=90)
         require("Migrations applied: 1" in applied, "Manual fixture did not apply exactly one migration.")

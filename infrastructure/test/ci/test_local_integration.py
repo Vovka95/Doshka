@@ -20,7 +20,7 @@ from unittest.mock import Mock, call, patch
 from local_approval_relay import Denied, PHASES
 from local_integration import (
     APP_IMAGES, COMPILED, KEYS, MIGRATION_IMAGE, SECRET_FILES, SETUP_TERMINAL_LIMIT, Scenario, VOLUMES,
-    Stage, classify_setup_terminal, compiled_digest, failure_message, main,
+    MANUAL_RUN_OVERRIDE, Stage, classify_setup_terminal, compiled_digest, failure_message, main,
 )
 
 
@@ -329,12 +329,67 @@ class TrustedEvidenceTest(unittest.TestCase):
         build, run = scenario.docker.call_args_list
         self.assertEqual(build.args[1:], (*scenario.compose(".migration"), "build", "migration"))
         override = self.root / "manual-run.yml"
-        self.assertEqual(override.read_text(), "services:\n  migration:\n    build: !reset null\n")
-        self.assertEqual(run.args[1:], (*scenario.compose(".migration", ".initial-migration"), "-f", str(override),
+        self.assertEqual(override.read_text(), MANUAL_RUN_OVERRIDE)
+        self.assertEqual(run.args[1:], (*scenario.compose(".migration"), "-f", str(override),
                                         "run", "--rm", "-T", "--no-deps", "--pull", "never", "migration"))
         bindings = run.kwargs["bindings"]
+        self.assertNotIn("DOSHKA_LOCAL_INSTALLATION_ID", bindings)
+        self.assertEqual(bindings["MIGRATION_DATABASE_URL"], scenario.db_url("migration"))
         self.assertEqual(bindings["DOSHKA_LOCAL_MIGRATION_IMAGE"], MIGRATION["image"])
         self.assertEqual(json.loads(bindings["DOSHKA_LOCAL_MIGRATION_SCOPE"])["image"], MIGRATION["image"])
+
+    def test_manual_compose_matches_candidate_service_and_unlabeled_resources(self):
+        candidate = "1292dd910be5e91b7f6020b6a54b1686dc492d17"
+        repo = Path(__file__).resolve().parents[3]
+        git = ["git", "-c", "protocol.allow=never"]
+        if subprocess.run([*git, "cat-file", "-e", candidate], cwd=repo,
+                          stderr=subprocess.DEVNULL).returncode:
+            self.skipTest("requires the DSH-42 candidate in local Git history")
+        infra = self.root / "infrastructure"
+        infra.mkdir()
+        for suffix in ("", ".manual", ".migration", ".initial-migration"):
+            name = f"docker-compose{suffix}.yml"
+            (infra / name).write_bytes(subprocess.check_output(
+                [*git, "show", f"{candidate}:infrastructure/{name}"], cwd=repo))
+
+        # Expose the Compose executable without inheriting the user's Docker configuration.
+        compose = shutil.which("docker-compose")
+        if compose:
+            plugins = self.root / ".docker/cli-plugins"
+            plugins.mkdir(parents=True, exist_ok=True)
+            (plugins / "docker-compose").symlink_to(compose)
+
+        image = "sha256:" + "a" * 64
+        scope = json.dumps({"image": image, "initial": True})
+        env = {"PATH": os.environ["PATH"], "HOME": str(self.root), **self.scenario.settings(),
+               "MIGRATION_DATABASE_URL": "synthetic", "DOSHKA_LOCAL_MIGRATION_IMAGE": image,
+               "DOSHKA_LOCAL_MIGRATION_SCOPE": scope}
+
+        def render(*files, **extra):
+            return json.loads(subprocess.check_output(
+                ["docker", *self.scenario.compose(*files), "--profile", "migration", "config", "--format", "json"],
+                cwd=self.root, env={**env, **extra}))
+
+        (infra / "docker-compose.run.yml").write_text(MANUAL_RUN_OVERRIDE)
+        manual = render(".migration", ".run")
+        original = render(".manual", DATABASE_PASSWORD="synthetic", PGADMIN_PASSWORD="synthetic")
+        for key in ("networks", "volumes"):
+            self.assertEqual(manual[key], original[key])
+            self.assertTrue(all(not resource.get("labels") for resource in manual[key].values()))
+        self.assertEqual(set(manual["volumes"]), {"db_data", "pgadmin_data"})
+        self.assertEqual(set(manual["networks"]), {"default"})
+        service = manual["services"]["migration"]
+        self.assertEqual(service["networks"], manual["services"]["database"]["networks"])
+        self.assertEqual(service["image"], image)
+        self.assertNotIn("build", service)
+        self.assertEqual(service["environment"]["DOSHKA_LOCAL_MIGRATION_SCOPE"], scope)
+        self.assertEqual(service["secrets"][0]["source"], "migration_database_url")
+        self.assertEqual(manual["secrets"]["migration_database_url"]["environment"], "MIGRATION_DATABASE_URL")
+        # Only the managed reference render has an installation binding.
+        managed = render(".migration", ".initial-migration", DOSHKA_LOCAL_INSTALLATION_ID="managed-reference")
+        reference = managed["services"]["migration"]
+        reference.pop("build")
+        self.assertEqual(service, reference)
 
     def test_process_inspection_requires_pid_and_scans_both_streams_before_exit_status(self):
         scenario = self.scenario
