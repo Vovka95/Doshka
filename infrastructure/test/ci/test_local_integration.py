@@ -224,6 +224,52 @@ class TrustedEvidenceTest(unittest.TestCase):
                          ["image", "create", "inspect", "cp", "rm"])
         self.assertEqual(scenario.docker.call_args.args[-1], container)
 
+    def test_inspection_cleanup_preserves_primary_failure_or_reports_cleanup(self):
+        scenario = self.scenario
+        image, container = "sha256:" + "a" * 64, "b" * 64
+        scenario.images = Mock(return_value={MIGRATION_IMAGE: image})
+        valid = json.dumps([{"Id": container, "Image": image, "State": {"Status": "created"}, "Mounts": []}])
+        for inspection, cleanup, expected in (
+            (["inspection-secret"], Denied("Removal failed."), "migration artifact inspection (ValueError)"),
+            (["inspection-secret"], OSError("cleanup-secret"), "migration artifact inspection (ValueError)"),
+            ([valid, self.archive([COMPILED])], OSError("cleanup-secret"), "cleanup (OSError)"),
+        ):
+            with self.subTest(expected=expected, cleanup=type(cleanup).__name__):
+                scenario.target = Mock()
+                scenario.docker = Mock(side_effect=[
+                    json.dumps([{"Id": image, "Config": {}}]), container, *inspection, cleanup,
+                ])
+                with self.assertRaises((ValueError, OSError)) as caught:
+                    scenario.artifact()
+                self.assertEqual(scenario.target.call_count, 2)
+                self.assertEqual(scenario.docker.call_args.args[1:], ("rm", container))
+                self.assertEqual(failure_message(scenario.stage, caught.exception),
+                                 f"Local integration failed during {expected}.")
+
+    def test_terminal_cleanup_preserves_prompt_failure_or_reports_close_failure(self):
+        scenario = self.scenario
+        for phases, expected in ((("migrate",), "migration approval (KeyError)"), ((), "cleanup (OSError)")):
+            with self.subTest(phases=phases):
+                with (patch("local_integration.tempfile.TemporaryFile", return_value=io.BytesIO()),
+                      patch("local_integration.pty.fork", return_value=(123, 42)),
+                      patch("local_integration.os.set_blocking"),
+                      patch("local_integration.select.select", side_effect=KeyError("prompt-secret")),
+                      patch("local_integration.classify_setup_terminal", return_value=([], True)),
+                      patch("local_integration.os.killpg") as kill,
+                      patch("local_integration.os.waitpid", side_effect=OSError("wait-secret") if phases else None,
+                            return_value=(123, 0)) as wait,
+                      patch("local_integration.os.close", side_effect=OSError("close-secret")) as close,
+                      self.assertRaises((KeyError, OSError)) as caught):
+                    scenario.setup_terminal(phases)
+                if phases:
+                    kill.assert_called_once_with(123, signal.SIGKILL)
+                    wait.assert_called_once_with(123, 0)
+                else:
+                    kill.assert_not_called()
+                close.assert_called_once_with(42)
+                self.assertEqual(failure_message(scenario.stage, caught.exception),
+                                 f"Local integration failed during {expected}.")
+
     def test_privileged_schema_probe_uses_trusted_sql_instead_of_candidate_sql(self):
         candidate = self.root / "infrastructure/postgres"
         candidate.mkdir(parents=True)

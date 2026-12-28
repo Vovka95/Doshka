@@ -16,6 +16,7 @@ import subprocess
 import tarfile
 import tempfile
 import time
+from contextlib import contextmanager
 from enum import Enum
 from pathlib import Path
 from urllib.error import URLError
@@ -401,6 +402,21 @@ class Scenario:
         sql = (TRUSTED_SQL / "local-schema-state.sql").read_text()
         return json.loads(self.database(sql + "\n\\echo :schema_result"))
 
+    @contextmanager
+    def cleanup_after(self, cleanup):
+        """Always attempt cleanup. Only a standalone cleanup failure replaces the stage."""
+        completed = False
+        try:
+            yield
+            completed = True
+        finally:
+            try:
+                cleanup()
+            except Exception:
+                if completed:
+                    self.stage = Stage.CLEANUP
+                    raise
+
     def artifact(self):
         previous = self.stage
         self.stage = Stage.ARTIFACT
@@ -413,16 +429,18 @@ class Scenario:
         container = self.docker("Create stopped Migration inspection container", "create", "--pull", "never",
                                 "--network", "none", "--read-only", "--entrypoint", "/ci-inspection-only", image)
         require(matches(r"[0-9a-f]{64}", container), "Migration inspection container identity is invalid.")
-        try:
+
+        def remove_container():
+            self.target()
+            self.docker("Remove stopped Migration inspection container", "rm", container)
+
+        with self.cleanup_after(remove_container):
             info = json.loads(self.docker("Inspect stopped Migration inspection container", "inspect", container))[0]
             require(info["Id"] == container and info["Image"] == image and info["State"]["Status"] == "created"
                     and not info["Mounts"], "Migration inspection container has unexpected state or mounts.")
             archive = self.docker("Read compiled Migration files as an archive",
                                   "cp", f"{container}:{MIGRATION_DIR}/.", "-", binary=True)
             checksum = compiled_digest(archive)
-        finally:
-            self.target()
-            self.docker("Remove stopped Migration inspection container", "rm", container)
         self.stage = previous
         return image, [{"name": INITIAL, "sha256": checksum}]
 
@@ -466,7 +484,16 @@ class Scenario:
                     os.execvpe("npm", ["npm", "run", "docker:setup", *args], self.env)
                 finally:
                     os._exit(127)
-            try:
+
+            def reap_setup():
+                if pid is not None:
+                    try:
+                        os.killpg(pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    os.waitpid(pid, 0)
+
+            with self.cleanup_after(lambda: os.close(fd)), self.cleanup_after(reap_setup):
                 os.set_blocking(fd, False)
                 for phase, wait in zip(phases, (270, 650, 90)):
                     self.stage = {"provision": Stage.PROVISION, "migrate": Stage.MIGRATE,
@@ -541,14 +568,6 @@ class Scenario:
                 )
                 if progress:
                     self.report.append("Local setup stdout diagnostics (" + ", ".join(progress) + ").")
-            finally:
-                if pid is not None:
-                    try:
-                        os.killpg(pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                    os.waitpid(pid, 0)
-                os.close(fd)
 
     def settings(self):
         return dict(FRONTEND_PORT="5173", PORT="4000", DATABASE_PORT="5432", PGADMIN_PORT="5050",
