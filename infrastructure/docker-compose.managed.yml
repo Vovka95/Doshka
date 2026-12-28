@@ -1,0 +1,62 @@
+services:
+    database:
+        labels:
+            com.doshka.local.installation: ${DOSHKA_LOCAL_INSTALLATION_ID:?required}
+        environment:
+            POSTGRES_PASSWORD_FILE: /run/secrets/local_database_admin
+            POSTGRES_HOST_AUTH_METHOD: scram-sha-256
+        secrets:
+            - source: local_database_admin
+              mode: 0400
+
+    doshka_web_api:
+        labels:
+            com.doshka.local.installation: ${DOSHKA_LOCAL_INSTALLATION_ID:?required}
+        environment:
+            DOSHKA_MANAGED_RUNTIME: 'true'
+        secrets:
+            - source: local_runtime_config
+              mode: 0400
+
+    doshka_web_client:
+        labels:
+            com.doshka.local.installation: ${DOSHKA_LOCAL_INSTALLATION_ID:?required}
+
+    pgadmin:
+        labels:
+            com.doshka.local.installation: ${DOSHKA_LOCAL_INSTALLATION_ID:?required}
+        environment:
+            PGADMIN_DEFAULT_PASSWORD_FILE: /run/secrets/local_pgadmin_password
+            PGADMIN_SERVER_JSON_FILE: /pgadmin4/local-servers.json
+        configs:
+            - source: local_pgadmin_servers
+              target: /pgadmin4/local-servers.json
+        secrets:
+            - source: local_pgadmin_password
+              uid: "5050"
+              mode: 0400
+
+secrets:
+    local_database_admin:
+        environment: DOSHKA_DB_ADMIN_SECRET
+    local_runtime_config:
+        environment: DOSHKA_RUNTIME_CONFIG_SECRET
+    local_pgadmin_password:
+        environment: DOSHKA_PGADMIN_SECRET
+
+configs:
+    local_pgadmin_servers:
+        content: '${DOSHKA_PGADMIN_PRESET:-null}'
+
+networks:
+    default:
+        labels:
+            com.doshka.local.installation: ${DOSHKA_LOCAL_INSTALLATION_ID:?required}
+
+volumes:
+    db_data:
+        labels:
+            com.doshka.local.installation: ${DOSHKA_LOCAL_INSTALLATION_ID:?required}
+    pgadmin_data:
+        labels:
+            com.doshka.local.installation: ${DOSHKA_LOCAL_INSTALLATION_ID:?required}

@@ -6,10 +6,11 @@ const { scripts } = require('../../package.json');
 
 const root = path.resolve(__dirname, '../..');
 const base = 'infrastructure/docker-compose.yml';
+const manual = 'infrastructure/docker-compose.manual.yml';
 const overlay = 'infrastructure/docker-compose.migration.yml';
 const canary = 'synthetic-migration-credential';
 
-function composeConfig(files, profiles = [], credential) {
+function composeConfig(files, profiles = [], credential, scoped = {}) {
     const output = execFileSync(
         'docker',
         [
@@ -40,6 +41,7 @@ function composeConfig(files, profiles = [], credential) {
                 PGADMIN_EMAIL: 'admin@example.invalid',
                 PGADMIN_PASSWORD: 'synthetic_pgadmin_password',
                 ...(credential && { MIGRATION_DATABASE_URL: credential }),
+                ...scoped,
             },
         },
     );
@@ -48,8 +50,8 @@ function composeConfig(files, profiles = [], credential) {
 }
 
 test('ordinary startup uses the base config and never includes Migration', () => {
-    assert.equal(scripts['docker:dev'], `docker compose -f ${base} up -d`);
-    const { services, secrets } = composeConfig([base], ['*'], canary);
+    assert.equal(scripts['docker:dev'], 'node infrastructure/local-compose.cjs dev');
+    const { services, secrets, volumes } = composeConfig([base, manual], ['*'], canary);
     assert.deepEqual(Object.keys(services).sort(), [
         'database',
         'doshka_web_api',
@@ -59,18 +61,48 @@ test('ordinary startup uses the base config and never includes Migration', () =>
     assert.equal(secrets?.migration_database_url, undefined);
     for (const service of Object.values(services)) {
         assert.equal(service.environment?.MIGRATION_DATABASE_URL, undefined);
+        assert.equal(service.container_name, undefined);
+        for (const port of service.ports) {
+            assert.equal(port.host_ip, '127.0.0.1');
+        }
     }
+    assert.deepEqual(Object.keys(volumes).sort(), ['db_data', 'pgadmin_data']);
+    assert.equal(services.database.environment.POSTGRES_PASSWORD, 'synthetic_database_password');
+    assert.equal(services.pgadmin.environment.PGADMIN_DEFAULT_PASSWORD, 'synthetic_pgadmin_password');
+    assert.ok(services.pgadmin.volumes.some(({ target }) => target === '/pgadmin4/pgpass'));
+    assert.equal(services.doshka_web_api.environment.DOSHKA_MANAGED_RUNTIME, undefined);
     assert.equal(composeConfig([base, overlay]).services.migration, undefined);
+});
+
+test('the managed batch overlay selects the exact image and keeps the credential out of the rendered model', () => {
+    const image = 'sha256:' + 'a'.repeat(64);
+    const scope = JSON.stringify({ image, pending: ['InitSchema1772654285985'] });
+    const { services, secrets } = composeConfig(
+        [base, overlay, 'infrastructure/docker-compose.initial-migration.yml'],
+        ['migration'],
+        canary,
+        {
+            DOSHKA_LOCAL_INSTALLATION_ID: '11111111-1111-4111-8111-111111111111',
+            DOSHKA_LOCAL_MIGRATION_IMAGE: image,
+            DOSHKA_LOCAL_MIGRATION_SCOPE: scope,
+        },
+    );
+    assert.equal(services.migration.image, image);
+    assert.equal(services.migration.environment.DOSHKA_LOCAL_MIGRATION_SCOPE, scope);
+    assert.match(services.migration.command.at(-1), /migration-cli\.js --approved-local-batch/);
+    assert.equal(services.doshka_web_api.environment.DOSHKA_LOCAL_MIGRATION_SCOPE, undefined);
+    assert.equal(services.doshka_web_client.environment.DOSHKA_LOCAL_MIGRATION_SCOPE, undefined);
+    assert.equal(secrets.migration_database_url.environment, 'MIGRATION_DATABASE_URL');
 });
 
 test('the explicit command selects a one-shot service with its own credential', () => {
     assert.equal(
         scripts['docker:migration:run'],
-        `docker compose -f ${base} -f ${overlay} run --rm --no-deps --build migration`,
+        'node infrastructure/local-compose.cjs migration:run',
     );
     assert.equal(scripts['docker:migration:generate'], undefined);
     const { services, secrets } = composeConfig(
-        [base, overlay],
+        [base, manual, overlay],
         ['migration'],
         canary,
     );

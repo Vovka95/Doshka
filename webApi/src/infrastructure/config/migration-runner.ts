@@ -9,6 +9,10 @@ import {
 import type { EnvironmentInputs } from './config.types';
 import type { DatabasePolicy } from './database.config';
 import { migrationConfig } from './migration.config';
+import {
+    type LocalMigrationScope,
+    verifyLocalMigrationScope,
+} from './local-migration-scope';
 
 // TypeORM logs migration errors even when logging is disabled.
 class MigrationLogger extends AbstractLogger {
@@ -64,10 +68,12 @@ export async function applyMigrations(
         policy: DatabasePolicy;
         verifySession: VerifySession;
     },
+    localScope?: LocalMigrationScope,
 ): Promise<number> {
     if (
         input.APP_ENV === 'production' ||
-        (isolatedTest && input.APP_ENV !== 'test')
+        (isolatedTest && input.APP_ENV !== 'test') ||
+        (localScope && input.APP_ENV !== 'local')
     ) {
         throw new MigrationOperationError(
             'Migration environment is not enabled',
@@ -113,11 +119,39 @@ export async function applyMigrations(
                         'Another migration operation holds the database lock',
                     );
                 }
+                if (localScope) {
+                    await verifyLocalMigrationScope(
+                        runner,
+                        localScope,
+                        source.migrations
+                            .map(
+                                (migration) =>
+                                    migration.name ??
+                                    migration.constructor.name,
+                            )
+                            .sort((left, right) =>
+                                left.slice(-13).localeCompare(right.slice(-13)),
+                            ),
+                    ).catch(() => {
+                        throw new MigrationOperationError(
+                            'Approved Local migration scope changed. Verify the artifact, target, and history.',
+                        );
+                    });
+                }
 
                 // TypeORM initializes its history table before starting its own transaction.
                 const executor = new MigrationExecutor(source, runner);
                 executor.transaction = 'all';
                 const applied = await executor.executePendingMigrations();
+                if (
+                    localScope &&
+                    JSON.stringify(applied.map(({ name }) => name)) !==
+                        JSON.stringify(localScope.pending)
+                ) {
+                    throw new MigrationOperationError(
+                        'Applied migrations did not match the approved Local batch',
+                    );
+                }
                 await runner.commitTransaction();
                 return applied.length;
             } catch (error) {

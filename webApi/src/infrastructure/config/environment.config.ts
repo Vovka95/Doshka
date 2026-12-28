@@ -55,14 +55,32 @@ export function validateIdentity(input: EnvironmentInputs): Environment {
 
 type ReadFile = (path: string) => string;
 
-function localSettings(read: ReadFile): EnvironmentInputs {
-    // Both src/infrastructure/config and dist/infrastructure/config share this root.
-    const path = resolve(__dirname, '../../../.env.backend');
+const managedRuntimePath = '/run/secrets/local_runtime_config';
+const managedRuntimeKeys = [
+    'DATABASE_URL',
+    'DATABASE_SSL',
+    'DATABASE_SYNCHRONIZE',
+    'FRONTEND_ORIGIN',
+    'COOKIE_SECURE',
+    'JWT_SECRET',
+    'JWT_REFRESH_SECRET',
+    'JWT_EXPIRES_IN',
+    'JWT_REFRESH_EXPIRES_IN',
+    'MAIL_MODE',
+    'EMAIL_FROM',
+];
+
+function localSettings(read: ReadFile, managed: boolean): EnvironmentInputs {
+    // Both src/infrastructure/config and dist/infrastructure/config share the manual root.
+    const path = managed
+        ? managedRuntimePath
+        : resolve(__dirname, '../../../.env.backend');
     let contents: string;
     try {
         contents = read(path);
     } catch (error: unknown) {
         if (
+            !managed &&
             typeof error === 'object' &&
             error !== null &&
             'code' in error &&
@@ -91,8 +109,29 @@ export function loadRuntimeInputs(
     read: ReadFile = (path) => readFileSync(path, 'utf8'),
 ): EnvironmentInputs {
     const environment = selectEnvironment(processInput);
+    const managed = processInput.DOSHKA_MANAGED_RUNTIME !== undefined;
+    if (
+        managed &&
+        (environment !== 'local' ||
+            processInput.DOSHKA_MANAGED_RUNTIME !== 'true')
+    ) {
+        throw new ConfigurationError(
+            'APP_ENV',
+            'setting forbidden for this process',
+        );
+    }
     const file: EnvironmentInputs =
-        environment === 'local' ? localSettings(read) : {};
+        environment === 'local' ? localSettings(read, managed) : {};
+    if (
+        managed &&
+        (Object.keys(file).some((key) => !managedRuntimeKeys.includes(key)) ||
+            managedRuntimeKeys.some((key) => processInput[key] !== undefined))
+    ) {
+        throw new ConfigurationError(
+            'APP_ENV',
+            'setting forbidden for this process',
+        );
+    }
     if (file.APP_ENV !== undefined && file.APP_ENV !== 'local') {
         throw new ConfigurationError(
             'APP_ENV',

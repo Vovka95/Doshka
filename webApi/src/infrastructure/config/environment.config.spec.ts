@@ -85,6 +85,71 @@ describe('environment selection', () => {
         expect(() => required(loaded, 'PORT')).toThrow('PORT');
     });
 
+    test('managed Local selects only the fixed Runtime secret', () => {
+        const read = jest.fn(() => `JWT_SECRET=${canary}`);
+        const input = { ...local, DOSHKA_MANAGED_RUNTIME: 'true' };
+        expect(loadRuntimeInputs(input, read).JWT_SECRET).toBe(canary);
+        expect(read).toHaveBeenCalledTimes(1);
+        expect(read).toHaveBeenCalledWith('/run/secrets/local_runtime_config');
+    });
+
+    test.each(['test', 'production'])(
+        '%s rejects managed selection without reading a secret',
+        (APP_ENV) => {
+            const read = jest.fn();
+            expect(() =>
+                loadRuntimeInputs(
+                    {
+                        APP_ENV,
+                        NODE_ENV: APP_ENV,
+                        DOSHKA_MANAGED_RUNTIME: 'true',
+                    },
+                    read,
+                ),
+            ).toThrow('setting forbidden for this process');
+            expect(read).not.toHaveBeenCalled();
+        },
+    );
+
+    test('managed Local refuses a missing secret instead of falling back to manual configuration', () => {
+        const read = jest.fn(() => {
+            throw Object.assign(new Error(canary), { code: 'ENOENT' });
+        });
+        expect(() =>
+            loadRuntimeInputs(
+                { ...local, DOSHKA_MANAGED_RUNTIME: 'true' },
+                read,
+            ),
+        ).toThrow('cannot load Local configuration');
+        expect(read).toHaveBeenCalledTimes(1);
+    });
+
+    test.each([
+        'MIGRATION_DATABASE_URL',
+        'POSTGRES_PASSWORD',
+        'DOSHKA_DB_ADMIN_SECRET',
+    ])('managed Runtime rejects %s in the secret', (key) => {
+        expect(() =>
+            loadRuntimeInputs(
+                { ...local, DOSHKA_MANAGED_RUNTIME: 'true' },
+                () => `${key}=${canary}`,
+            ),
+        ).toThrow('setting forbidden for this process');
+    });
+
+    test('managed credential fields cannot be overridden by process bindings', () => {
+        expect(() =>
+            loadRuntimeInputs(
+                {
+                    ...local,
+                    DOSHKA_MANAGED_RUNTIME: 'true',
+                    DATABASE_URL: canary,
+                },
+                () => 'DATABASE_SSL=false',
+            ),
+        ).toThrow('setting forbidden for this process');
+    });
+
     test.each(['APP_ENV=test', 'NODE_ENV=production'])(
         'Local file conflict %s',
         (line) => {

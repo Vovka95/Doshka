@@ -1,0 +1,387 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const { tmpdir } = require('node:os');
+const path = require('node:path');
+const { test } = require('node:test');
+const { dockerProvisioning, pgAdminPreset, provision } = require('../local-provision.cjs');
+
+const record = {
+    id: 'fixture-installation',
+    database: 'doshka_local',
+    project: 'infrastructure',
+    credentials: {
+        admin: 'synthetic-admin-password',
+        runtime: 'synthetic-runtime-password',
+        migration: 'synthetic-migration-password',
+        pgadmin: 'synthetic-pgadmin-password',
+    },
+};
+const settings = {
+    DATABASE_USERNAME: 'fixture_admin',
+    DATABASE_NAME: 'doshka_local',
+    DATABASE_PORT: '5432',
+    PGADMIN_PORT: '5050',
+    PORT: '4000',
+    FRONTEND_PORT: '5173',
+    PGADMIN_EMAIL: 'pgadmin@example.com',
+};
+const target = { context: 'fixture', endpoint: 'unix:///fixture/docker.sock', daemon: 'fixture-daemon' };
+const dbc = { id: 'database-container', state: 'running', address: '172.20.0.2' };
+const pgc = { id: 'pgadmin-container', state: 'running', address: '172.20.0.3' };
+
+function fixture({ state = 'fresh', withDatabase = false, withPgAdmin = false, pinned = undefined } = {}) {
+    const calls = [];
+    let intentValue = withDatabase || withPgAdmin ? record.id : undefined;
+    let checkpoint = pinned === undefined ? undefined : pinned + '\n' + 'verified-volume';
+    const checkpointStore = (name, read, update) => ({
+        read,
+        write(value) {
+            calls.push(name);
+            assert.equal(read(), undefined);
+            update(value);
+        },
+    });
+    const resources = {
+        containers: { ...(withDatabase && { database: dbc }), ...(withPgAdmin && { pgadmin: pgc }) },
+        volumes: { db_data: withDatabase ? 'verified-volume' : undefined },
+        present: withDatabase || withPgAdmin,
+    };
+    const managed = {
+        record,
+        settings,
+        intent: checkpointStore('intent', () => intentValue, (value) => { intentValue = value; }),
+        cluster: checkpointStore('pin', () => checkpoint, (value) => { checkpoint = value; }),
+    };
+    const catalog = { cluster: '123456', admin: settings.DATABASE_USERNAME, state };
+    const ops = {
+        target,
+        resources: () => structuredClone(resources),
+        approve: async () => { calls.push('approve'); },
+        assertTarget: () => { calls.push('revalidate'); },
+        ensure(service) {
+            calls.push(service);
+            resources.present = true;
+            if (service === 'database') {
+                resources.volumes.db_data = 'verified-volume';
+                resources.containers.database = dbc;
+            } else {
+                resources.volumes.pgadmin_data = 'verified-pgadmin-volume';
+                resources.containers.pgadmin = pgc;
+            }
+        },
+        inventory: async () => ({ ...catalog }),
+        apply() { calls.push('apply'); catalog.state = 'provisioned'; },
+        auth: async () => { calls.push('auth'); },
+        ready: async () => { calls.push('ready'); },
+    };
+    return { calls, ops, managed, catalog, resources };
+}
+
+test('fresh provisioning confirms and revalidates before initialization and each privileged phase', async () => {
+    const { calls, ops, managed } = fixture();
+    await provision(ops, managed);
+    assert.deepEqual(calls, [
+        'approve', 'revalidate', 'intent', 'database', 'pin', 'revalidate', 'apply',
+        'auth', 'revalidate', 'pgadmin', 'ready',
+    ]);
+    assert.equal(managed.cluster.read(), '123456\nverified-volume');
+});
+
+function stoppedFixture() {
+    const local = fixture({ withDatabase: true, pinned: '123456', state: 'provisioned' });
+    local.resources.containers.database = { ...dbc, state: 'exited' };
+    return local;
+}
+
+// Exercise the actual probe shell with only synthetic version and control files.
+function controlFixture(t) {
+    const bin = fs.mkdtempSync(path.join(tmpdir(), 'doshka-control-'));
+    t.after(() => fs.rmSync(bin, { recursive: true, force: true }));
+    const write = (name, value) => fs.writeFileSync(path.join(bin, name), value, { mode: 0o700 });
+    write('docker', `#!/bin/sh
+case "$3" in
+    image) echo 'sha256:${'a'.repeat(64)}' ;;
+    run)
+        for arg do :; done
+        exec /bin/sh -ec "$arg" ;;
+    *) exit 99 ;;
+esac
+`);
+    write('cat', '#!/bin/sh\n[ "$1" = /data/PG_VERSION ] && /bin/cat "$PATH/version"\n');
+    write('pg_controldata', '#!/bin/sh\n[ "$1" = /data ] && /bin/cat "$PATH/control"\n');
+    const adapter = dockerProvisioning({
+        root: path.resolve(__dirname, '../..'), project: record.project,
+        env: { PATH: bin }, target, readTarget: () => target,
+    }, { record, settings, verify() {} });
+    return { write, inspectCluster: adapter.inspectCluster };
+}
+
+test('pinned provisioning blocks empty, incompatible and damaged data before startup', async (t) => {
+    const { write, inspectCluster } = controlFixture(t);
+    async function blocked(error) {
+        const { ops, managed, calls } = stoppedFixture();
+        ops.inspectCluster = inspectCluster;
+        await assert.rejects(provision(ops, managed), error);
+        assert.deepEqual(calls, ['approve', 'revalidate', 'revalidate']);
+        assert.equal(managed.cluster.read(), '123456\nverified-volume');
+    }
+    await blocked(/could not be verified/);
+    write('version', '16');
+    await blocked(/could not be verified/);
+    write('version', '15');
+    write('control', 'Database system identifier: 123456');
+    await blocked(/could not be verified/);
+    write('version', '16');
+    for (const output of ['invalid', 'Database system identifier: 999999',
+        'pg_controldata: warning: invalid checksum\nDatabase system identifier: 123456']) {
+        write('control', output);
+        await blocked(/identity changed/);
+    }
+});
+
+test('a verified pinned cluster starts only after inspection and a second resource check', async (t) => {
+    const { write, inspectCluster } = controlFixture(t);
+    write('version', '16\n');
+    write('control', 'Database system identifier: 123456\n');
+    for (const existing of [true, false]) {
+        const { ops, managed, calls, resources } = stoppedFixture();
+        if (!existing) delete resources.containers.database;
+        ops.inspectCluster = (cluster) => {
+            calls.push('inspect');
+            inspectCluster(cluster);
+        };
+        await provision(ops, managed);
+        assert.deepEqual(calls, ['approve', 'revalidate', 'revalidate', 'inspect', 'revalidate',
+            'database', 'auth', 'revalidate', 'pgadmin', 'ready']);
+    }
+});
+
+test('a replaced volume or changed daemon during inspection prevents pinned startup', async () => {
+    for (const change of ['volume', 'daemon']) {
+        const { ops, managed, resources, calls } = stoppedFixture();
+        ops.inspectCluster = () => {
+            if (change === 'volume') resources.volumes.db_data = 'replacement';
+            else ops.assertTarget = () => { throw new Error('daemon changed'); };
+        };
+        await assert.rejects(provision(ops, managed), /resources changed|daemon changed/);
+        assert.ok(calls.every(call => ['approve', 'revalidate'].includes(call)));
+    }
+});
+
+test('an unknown catalog after first startup stops before pinning or applying privileges', async () => {
+    const { calls, ops, managed } = fixture({ state: 'unknown' });
+    await assert.rejects(provision(ops, managed), /identity or catalog state is unexpected/);
+    assert.deepEqual(calls, ['approve', 'revalidate', 'intent', 'database']);
+});
+
+test('refusal or resource changes after confirmation prevent every write and service start', async () => {
+    const denied = fixture();
+    denied.ops.approve = async () => { throw new Error('cancelled'); };
+    await assert.rejects(provision(denied.ops, denied.managed), /cancelled/);
+    assert.deepEqual(denied.calls, []);
+
+    const changed = fixture();
+    changed.ops.approve = async () => { changed.resources.present = true; };
+    await assert.rejects(provision(changed.ops, changed.managed), /changed after confirmation/);
+    assert.deepEqual(changed.calls, ['revalidate']);
+
+    const daemon = fixture();
+    daemon.ops.assertTarget = () => { throw new Error('daemon changed'); };
+    await assert.rejects(provision(daemon.ops, daemon.managed), /daemon changed/);
+    assert.deepEqual(daemon.calls, ['approve']);
+
+    const catalog = fixture({ withDatabase: true, pinned: '123456' });
+    catalog.ops.approve = async () => { catalog.catalog.state = 'provisioned'; };
+    await assert.rejects(provision(catalog.ops, catalog.managed), /PostgreSQL changed after confirmation/);
+    assert.deepEqual(catalog.calls, ['revalidate']);
+});
+
+test('a recognized cluster resumes after role commit without resetting credentials or reapplying grants', async () => {
+    const resume = fixture({ state: 'provisioned', withDatabase: true, pinned: '123456' });
+    await provision(resume.ops, resume.managed);
+    assert.deepEqual(resume.calls, ['auth', 'approve', 'revalidate', 'auth', 'revalidate', 'pgadmin', 'ready']);
+
+    const repeat = fixture({ state: 'provisioned', withDatabase: true, withPgAdmin: true, pinned: '123456' });
+    await provision(repeat.ops, repeat.managed);
+    assert.deepEqual(repeat.calls, ['auth', 'ready']);
+
+    const interrupted = fixture({ withDatabase: true, pinned: '123456' });
+    await provision(interrupted.ops, interrupted.managed);
+    assert.equal(interrupted.calls.filter((step) => step === 'apply').length, 1);
+    assert.ok(!interrupted.calls.includes('pin'));
+});
+
+test('unknown catalogs, wrong clusters and replacement volumes stop without repair', async () => {
+    for (const options of [{ state: 'unknown', pinned: '123456' }, { pinned: '999999' }, { state: 'provisioned' }]) {
+        const { calls, ops, managed } = fixture({ withDatabase: true, ...options });
+        await assert.rejects(provision(ops, managed), /identity or catalog state is unexpected/);
+        assert.deepEqual(calls, []);
+    }
+    const replacement = fixture({ withDatabase: true, pinned: '123456' });
+    replacement.resources.volumes.db_data = 'replacement-volume';
+    await assert.rejects(provision(replacement.ops, replacement.managed), /resources could not be verified/);
+    assert.deepEqual(replacement.calls, []);
+
+    const unknown = fixture();
+    unknown.resources.present = true;
+    await assert.rejects(provision(unknown.ops, unknown.managed), /resources could not be verified/);
+    assert.deepEqual(unknown.calls, []);
+});
+
+test('authentication failure on a resumed cluster stops before mutation or pgAdmin startup', async () => {
+    const resume = fixture({ state: 'provisioned', withDatabase: true, pinned: '123456' });
+    resume.ops.auth = async () => { throw new Error('Runtime login rejected'); };
+    await assert.rejects(provision(resume.ops, resume.managed), /Runtime login rejected/);
+    assert.deepEqual(resume.calls, []);
+});
+
+test('pgAdmin preset uses the verified username and contains no credential fields', () => {
+    const preset = JSON.parse(pgAdminPreset('fixture_custom_admin', 'doshka_local'));
+    assert.deepEqual(preset.Servers[1], {
+        Name: 'doshka_db', Group: 'Servers', Host: 'database', Port: 5432,
+        MaintenanceDB: 'doshka_local', Username: 'fixture_custom_admin', SSLMode: 'disable',
+    });
+});
+
+test('Docker commands keep plaintext out of arguments, SQL, inspection and surfaced child errors', (t) => {
+    const bin = fs.mkdtempSync(path.join(tmpdir(), 'doshka-provision-test-'));
+    t.after(() => fs.rmSync(bin, { recursive: true, force: true }));
+    const capture = path.join(bin, 'calls');
+    fs.writeFileSync(path.join(bin, 'docker'), `#!${process.execPath}
+const fs = require('node:fs');
+const path = require('node:path');
+const args = process.argv.slice(2);
+fs.appendFileSync(path.join(__dirname, 'calls'), JSON.stringify({
+    args, inputs: fs.readFileSync(0, 'utf8'),
+    bindings: Object.fromEntries(Object.entries(process.env).filter(([key]) => key.startsWith('DOSHKA_'))),
+}) + '\\n');
+if (args[2] === 'exec') {
+    console.error('synthetic-admin-password synthetic-runtime-password');
+    process.exitCode = 1;
+}
+`, { mode: 0o700 });
+    const adapter = dockerProvisioning({
+        root: path.resolve(__dirname, '../..'), project: 'infrastructure',
+        env: { PATH: bin }, target, readTarget: () => target,
+    }, { settings, record, verify() {} });
+    adapter.ensure('database', undefined, settings.DATABASE_USERNAME);
+    adapter.ensure('pgadmin', undefined, 'fixture_custom_admin');
+    assert.throws(() => adapter.apply({ containers: { database: dbc } }, {
+        cluster: '123456', admin: settings.DATABASE_USERNAME,
+    }), /^Error: A Local PostgreSQL check failed\. Verify the target, credentials, and catalog state before retrying\.$/);
+
+    const [database, pgadmin, provisioning] = fs.readFileSync(capture, 'utf8').trim().split('\n').map(JSON.parse);
+    for (const call of [database, pgadmin, provisioning]) {
+        assert.ok(Object.values(record.credentials).every((value) => !JSON.stringify(call.args).includes(value)));
+        assert.deepEqual(call.args.slice(0, 2), ['--host', target.endpoint]);
+    }
+    assert.equal(database.args.at(-1), 'database');
+    assert.equal(pgadmin.args.at(-1), 'pgadmin');
+    assert.ok(database.args.includes('--no-build') && database.args.includes('never'));
+    assert.deepEqual(Object.keys(database.bindings), ['DOSHKA_DB_ADMIN_SECRET']);
+    assert.deepEqual(Object.keys(pgadmin.bindings), ['DOSHKA_PGADMIN_SECRET', 'DOSHKA_PGADMIN_PRESET']);
+    assert.deepEqual(provisioning.bindings, {});
+    assert.match(provisioning.args.join('\n'), /\\password doshka_runtime/);
+    assert.match(provisioning.args.join('\n'), /\\password doshka_migration/);
+    assert.deepEqual(provisioning.inputs.trim().split('\n'), [
+        record.credentials.admin, record.credentials.runtime, record.credentials.runtime,
+        record.credentials.migration, record.credentials.migration,
+    ]);
+});
+
+test('Compose failures expose only process metadata and fixed diagnostic categories', (t) => {
+    const bin = fs.mkdtempSync(path.join(tmpdir(), 'doshka-compose-errors-'));
+    t.after(() => fs.rmSync(bin, { recursive: true, force: true }));
+    fs.writeFileSync(path.join(bin, 'docker'), `#!${process.execPath}
+const mode = process.env.MODE;
+console.error(process.argv.at(-1), process.env.MIGRATION_DATABASE_URL, process.env.DETAIL);
+console.log('  synthetic-stdout  ');
+if (mode === 'signal') process.kill(process.pid, 'SIGTERM');
+else if (mode === 'timeout') setTimeout(() => {}, 10000);
+else if (mode === 'overflow') process.stderr.write('x'.repeat(2 * 1024 * 1024));
+else if (mode !== 'success') process.exitCode = 17;
+`, { mode: 0o700 });
+    const adapter = dockerProvisioning({
+        root: path.resolve(__dirname, '../..'), project: 'infrastructure',
+        env: { PATH: bin }, target, readTarget: () => target,
+    }, { settings, record, verify() {} });
+    const run = (mode, detail = 'synthetic-secret-content') => adapter.docker(
+        ['compose', 'synthetic-argument'], 'Compose failed.', {
+            bindings: { MODE: mode, DETAIL: detail, MIGRATION_DATABASE_URL: 'postgresql://user:synthetic-password@fixture/db' },
+            timeout: mode === 'timeout' ? 250 : 5000,
+        },
+    );
+    for (const [stderr, expected] of [
+        ['unknown flag: --synthetic-token', 'Unsupported Compose argument.'],
+        ['network synthetic-name has active endpoints (synthetic-id)', 'Active endpoints prevented network removal.'],
+        ['No such image: synthetic-image', 'Image unavailable or pull denied.'],
+        ['pull access denied for synthetic-image', 'Image unavailable or pull denied.'],
+        ['cannot create secret "synthetic-secret-content"', 'Secret delivery failed.'],
+        ['unknown failure: synthetic-secret-content', ''],
+    ]) {
+        assert.throws(() => run('failure', stderr), {
+            message: `Compose failed. Exit status 17.${expected ? ' ' + expected : ''}`,
+        });
+    }
+    assert.throws(() => run('signal'), { message: 'Compose failed. Signal SIGTERM.' });
+    assert.throws(() => run('timeout'), { message: /^Compose failed\. (?:Signal SIGTERM\. )?Compose timed out\.$/ });
+    assert.throws(() => run('overflow'), {
+        message: /^Compose failed\. (?:Exit status \d+\. )?(?:Signal SIGTERM\. )?Compose output exceeded the buffer limit\.$/,
+    });
+    assert.equal(run('success', 'unknown flag: --synthetic-token'), 'synthetic-stdout');
+});
+
+test('Docker inventory rejects a mismatched installation label or database mount', (t) => {
+    const bin = fs.mkdtempSync(path.join(tmpdir(), 'doshka-inventory-test-'));
+    t.after(() => fs.rmSync(bin, { recursive: true, force: true }));
+    const mock = path.join(bin, 'mock');
+    fs.writeFileSync(path.join(bin, 'docker'), `#!${process.execPath}
+const fs = require('node:fs');
+const path = require('node:path');
+const scenario = fs.readFileSync(path.join(__dirname, 'mock'), 'utf8');
+const args = process.argv.slice(4);
+const [resource, action] = args;
+const expected = 'infrastructure|fixture-installation';
+if (resource === 'network' && action === 'ls') {
+    console.log('infrastructure_default');
+} else if (resource === 'network' && action === 'inspect') {
+    console.log('fixture-network|' + expected);
+} else if (resource === 'volume' && action === 'ls') {
+    console.log('infrastructure_db_data');
+} else if (resource === 'volume' && action === 'inspect') {
+    console.log('2026-01-01T00:00:00Z|local|db_data|' +
+        (scenario === 'foreign' ? 'infrastructure|another-installation' : expected));
+} else if (resource === 'ps') {
+    console.log('a'.repeat(64) + '|infrastructure-database-1|running|infrastructure|database|fixture-installation');
+} else if (resource === 'inspect') {
+    const format = args.at(-1);
+    if (format.includes('.Mounts')) {
+        console.log(JSON.stringify([{
+            Type: 'volume', Name: scenario === 'wrong-mount' ? 'foreign' : 'infrastructure_db_data',
+            Destination: '/var/lib/postgresql/data',
+        }]));
+    } else if (format.includes('.Config.Image')) {
+        console.log('postgres:16');
+    } else if (format.includes('.NetworkSettings.Networks')) {
+        console.log(JSON.stringify({ infrastructure_default: { NetworkID: 'fixture-network', IPAddress: '172.20.0.2' } }));
+    } else if (format.includes('.HostConfig.PortBindings')) {
+        console.log(JSON.stringify({ '5432/tcp': [{ HostIp: '127.0.0.1', HostPort: '5432' }] }));
+    } else {
+        process.exitCode = 99;
+    }
+} else {
+    process.exitCode = 99;
+}
+`, { mode: 0o700 });
+    const adapter = dockerProvisioning({
+        root: path.resolve(__dirname, '../..'), project: 'infrastructure',
+        env: { PATH: bin }, target, readTarget: () => target,
+    }, { settings, record, verify() {} });
+
+    fs.writeFileSync(mock, 'verified');
+    assert.equal(adapter.resources().containers.database.address, '172.20.0.2');
+    fs.writeFileSync(mock, 'foreign');
+    assert.throws(() => adapter.resources(), /Local resources could not be verified/);
+    fs.writeFileSync(mock, 'wrong-mount');
+    assert.throws(() => adapter.resources(), /Local resources could not be verified/);
+});

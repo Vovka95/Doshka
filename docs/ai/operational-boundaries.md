@@ -45,6 +45,8 @@ Before adding or updating dependencies justify the need, assess compatibility an
 
 Allow safe routine operations only on confirmed Local or Test targets. Protect persistent Local data. Under [TIC-001](../testing/test-infrastructure-and-ci.md) verify disposable Test services, separate credentials, endpoint, database and role without exposing values. Never fall back to Local. A name suffix proves nothing. Require separate explicit authorization and appropriate isolation, recovery and impact controls for schema changes, migration creation or execution and destructive operations.
 
+Apply the [managed Local setup contract](../development/environment-configuration.md#managed-local-setup-contract) to approved Local automation. A setup invocation alone grants no approval for privileged mutations or migration execution. Agents still require separate owner authorization for each applicable live operation.
+
 #### Disposable Local CI authorization
 
 The owner may conditionally preauthorize three separate actions on a disposable GitHub-hosted Ubuntu 24.04 runner using synthetic Local credentials. The approvals cover PostgreSQL provisioning, the exact reviewed initial migration, and documented Runtime grants. Each dispatch input defaults to false. The selected test mode must match all three inputs. Any migration request also identifies the reviewed initial migration source SHA-256.
@@ -64,6 +66,8 @@ General development grants no Production access. Only explicitly approved operat
 ### ASO-009 — Secrets and sensitive data
 
 Use approved secure configuration. Avoid unnecessary value access. Never expose secrets in prompts, output, logs, documentation, test artifacts or commits. Report configuration presence without values.
+
+The [managed Local setup contract](../development/environment-configuration.md#managed-local-setup-contract) permits owner-only files outside the checkout for independently generated Local-only credentials. Keep existing secrets intact and scope delivery to the intended service or one-shot process.
 
 ### ASO-010 — External side effects
 
