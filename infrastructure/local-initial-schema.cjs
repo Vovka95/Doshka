@@ -426,7 +426,8 @@ async function resetLocal(ops, managed, root) {
     await ops.confirm('reset', {
         ...ops.target, project: managed.record.project, installation: managed.record.id,
         database: managed.record.database, cluster, volume: snapshot.volumes.db_data,
-        permanentlyDelete: ['All users and registrations', 'All authentication and verification tokens', 'All sessions'],
+        permanentlyDelete: ['All users and registrations', 'All database-backed authentication and verification tokens', 'All database-backed sessions'],
+        accessTokens: 'Previously issued stateless access JWTs may remain valid until expiration.',
         preserve: ['Schema, migration history and grants', 'Configuration and credentials', 'Images and volumes', 'pgAdmin and Mailpit'],
     });
     verifyTarget(snapshot);

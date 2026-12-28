@@ -68,7 +68,7 @@ Run from the repository root. Check [root](package.json), [Frontend](webClient/p
 | `npm run docker:setup` | Prepare a fresh managed Local installation with explicit approvals. Then run `npm run docker:dev`. |
 | `npm run docker:setup -- --config-only` | Prepare managed Local configuration for a new installation. [Managed setup contract](docs/development/environment-configuration.md#managed-local-setup-contract) |
 | `npm run docker:setup -- --provision-only` | Prepare managed PostgreSQL prerequisites and pgAdmin without applying the initial migration. |
-| `npm run docker:reset` | Managed Local only. Stop the application first, then confirm deletion of all users, tokens and sessions. [Reset procedure](docs/development/environment-configuration.md#reset-managed-local-application-data) |
+| `npm run docker:reset` | Managed Local only. Stop the application first, then confirm deletion of all users and database-backed tokens and sessions. Existing access JWTs may remain valid until expiration. [Reset procedure](docs/development/environment-configuration.md#reset-managed-local-application-data) |
 | `npm run docker:stop` | Remove Local containers and the project network while retaining named volumes |
 | `npm run docker:db` | Manual only. Open `psql` in the Local `database` service with its configured initialization login |
 | `npm run web:ci` / `npm run api:ci` | Install workspace dependencies including dev dependencies. Install scripts may run |

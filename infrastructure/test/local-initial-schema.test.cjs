@@ -314,7 +314,12 @@ test('cancelled or interrupted approval and target changes cannot start a databa
         f.managed.record.credentials = { admin: 'secret-canary' };
         f.ops.confirm = async (kind, scope) => {
             assert.equal(kind, 'reset');
-            assert.match(JSON.stringify(scope), /users.*tokens.*sessions/);
+            assert.deepEqual(scope.permanentlyDelete, [
+                'All users and registrations',
+                'All database-backed authentication and verification tokens',
+                'All database-backed sessions',
+            ]);
+            assert.match(scope.accessTokens, /stateless access JWTs may remain valid until expiration/);
             assert.doesNotMatch(JSON.stringify(scope), /secret-canary/);
             if (change === 'cancel' || change === 'interrupt') throw new Error(change);
             if (change === 'volume') f.snapshot.volumes.db_data = 'replacement';
