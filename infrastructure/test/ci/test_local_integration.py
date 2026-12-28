@@ -6,6 +6,7 @@ import pty
 import select
 import shutil
 import signal
+import subprocess
 import tarfile
 import tempfile
 import time
@@ -16,7 +17,7 @@ from unittest.mock import Mock, call, patch
 from local_approval_relay import Denied, PHASES
 from local_integration import (
     APP_IMAGES, COMPILED, KEYS, MIGRATION_IMAGE, SECRET_FILES, SETUP_TERMINAL_LIMIT, Scenario, VOLUMES,
-    classify_setup_terminal, compiled_digest,
+    Stage, classify_setup_terminal, compiled_digest, failure_message, main,
 )
 
 
@@ -40,6 +41,55 @@ class IntegrationScenarioTest(unittest.TestCase):
         self.scenario.app_start = Mock()
         self.scenario.stop = Mock()
         self.scenario.verify_no_image_changes = Mock()
+
+    def test_failure_categories_never_render_subclass_names_or_payloads(self):
+        for kind in (OSError, subprocess.SubprocessError, ValueError, KeyError, IndexError, TypeError, AttributeError,
+                     Exception):
+            with self.subTest(kind=kind):
+                error = type("SecretSubclass", (kind,), {})("synthetic-secret")
+                self.assertEqual(failure_message(Stage.MIGRATE, error),
+                                 f"Local integration failed during migration approval ({kind.__name__}).")
+
+    def test_artifact_failure_retains_inspection_stage(self):
+        scenario = self.scenario
+        scenario.stage = Stage.GRANT
+        scenario.images = Mock(return_value={MIGRATION_IMAGE: "sha256:" + "a" * 64})
+        scenario.docker.return_value = "synthetic-secret"
+        with self.assertRaises(json.JSONDecodeError) as caught:
+            scenario.artifact()
+        self.assertEqual(failure_message(scenario.stage, caught.exception),
+                         "Local integration failed during migration artifact inspection (ValueError).")
+
+    def test_primary_failure_survives_cleanup_without_disclosing_either_error(self):
+        scenario = self.scenario
+        scenario.images = Mock(return_value={})
+        scenario.database_checks.side_effect = KeyError("database-secret")
+        scenario.stop.side_effect = OSError("cleanup-secret")
+        scenario.command.side_effect = ["candidate", "", "", ""]
+        root = scenario.root
+        workspace = root / "workspace"
+        (workspace / "candidate").mkdir(parents=True)
+        runner = root / "runner"
+        runner.mkdir()
+        env = {"RUNNER_ENVIRONMENT": "github-hosted", "RUNNER_OS": "Linux",
+               "GITHUB_WORKSPACE": str(workspace), "RUNNER_TEMP": str(runner)}
+        scope = {"candidate_sha": "candidate", "authorizations": {"migrate": False}}
+        system = Mock()
+        system.read_text.return_value = 'VERSION_ID="24.04"'
+        system.stat.return_value = Mock(st_mode=0o140000, st_uid=0)
+
+        def path(value):
+            return system if value in ("/etc/os-release", "/var/run/docker.sock") else Path(value)
+
+        with (patch.dict(os.environ, env), patch("local_integration.github_gate", return_value=scope),
+              patch("local_integration.Path", side_effect=path), patch("local_integration.Scenario", return_value=scenario),
+              patch("sys.stdout", new_callable=io.StringIO) as output,
+              patch("sys.stderr", new_callable=io.StringIO) as errors, self.assertRaises(SystemExit) as exit_status):
+            main()
+        self.assertEqual(exit_status.exception.code, 1)
+        scenario.stop.assert_called_once_with()
+        self.assertEqual(output.getvalue(), "Local integration failed during database verification (KeyError).\n")
+        self.assertEqual(errors.getvalue(), "")
 
     def test_provisioning_only_uses_no_migration_or_application_start(self):
         scenario = self.scenario
@@ -457,7 +507,11 @@ run();
             scenario = Scenario(root, root, dispatch())
             scenario.env["PATH"] = os.environ["PATH"]
             observed = {"migrate": MIGRATION, "grant-runtime": RUNTIME}
-            scenario.observe = Mock(side_effect=observed.__getitem__)
+            def observe(phase):
+                self.assertEqual(scenario.stage, {"migrate": Stage.MIGRATE, "grant-runtime": Stage.GRANT}[phase])
+                return observed[phase]
+
+            scenario.observe = Mock(side_effect=observe)
             # Provisioning is covered in the preceding Node test. Start this fixture at its migration phase.
             from local_approval_relay import Relay
             relay = Relay(dispatch())

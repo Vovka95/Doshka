@@ -16,6 +16,7 @@ import subprocess
 import tarfile
 import tempfile
 import time
+from enum import Enum
 from pathlib import Path
 from urllib.error import URLError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
@@ -71,6 +72,38 @@ SETUP_TERMINAL_ERRORS = {
     b"Managed pgAdmin did not become ready. Preserve its volume and inspect the Local service diagnostics.":
         "pgAdmin readiness failed",
 }
+
+
+class Stage(Enum):
+    RUNNER = "runner checks"
+    SOURCE = "migration source verification"
+    FIXTURE = "fixture verification"
+    SETUP = "setup startup"
+    PROVISION = "provision approval"
+    MIGRATE = "migration approval"
+    ARTIFACT = "migration artifact inspection"
+    GRANT = "runtime grant approval"
+    FINISH = "setup completion"
+    DATABASE = "database verification"
+    REGISTRATION = "pgAdmin registration"
+    BINDINGS = "credential verification"
+    REPEAT = "repeated setup"
+    BUILD = "build context verification"
+    COLD = "cold startup"
+    WARM = "warm startup"
+    EVENTS = "warm image verification"
+    RETENTION = "retention verification"
+    CLEANUP = "cleanup"
+    SUMMARY = "summary writing"
+
+
+def failure_message(stage, error):
+    if isinstance(error, Denied):
+        return str(error)
+    # Never render a child exception, including its potentially dynamic subclass name.
+    categories = (OSError, subprocess.SubprocessError, ValueError, KeyError, IndexError, TypeError, AttributeError)
+    category = next((kind.__name__ for kind in categories if isinstance(error, kind)), "Exception")
+    return f"Local integration failed during {stage.value} ({category})."
 
 
 class ShutdownFailure(Denied):
@@ -189,6 +222,7 @@ class Scenario:
         self.report = []
         self.approved_artifact = None
         self.deadline = time.monotonic() + 22 * 60
+        self.stage = Stage.RUNNER
         self.prompt_deadline = None
 
     def scan(self, data, allowed=()):
@@ -368,6 +402,8 @@ class Scenario:
         return json.loads(self.database(sql + "\n\\echo :schema_result"))
 
     def artifact(self):
+        previous = self.stage
+        self.stage = Stage.ARTIFACT
         image = self.images().get(MIGRATION_IMAGE)
         require(matches("sha256:" + DIGEST, image), "Initial Migration image is unavailable.")
         self.target()
@@ -387,6 +423,7 @@ class Scenario:
         finally:
             self.target()
             self.docker("Remove stopped Migration inspection container", "rm", container)
+        self.stage = previous
         return image, [{"name": INITIAL, "sha256": checksum}]
 
     def observe(self, phase):
@@ -432,6 +469,8 @@ class Scenario:
             try:
                 os.set_blocking(fd, False)
                 for phase, wait in zip(phases, (270, 650, 90)):
+                    self.stage = {"provision": Stage.PROVISION, "migrate": Stage.MIGRATE,
+                                  "grant-runtime": Stage.GRANT}[phase]
                     require(select.select([fd], [], [], min(wait, max(0, self.deadline - time.monotonic())))[0],
                             "Local setup did not reach its expected approval phase.")
                     observations = []
@@ -461,6 +500,7 @@ class Scenario:
                         self.remaining(30)
                     finally:
                         self.prompt_deadline = None
+                self.stage = Stage.FINISH
                 until = min(self.deadline, time.monotonic() + 120)
                 categories, reached_eof = classify_setup_terminal(fd, until)
                 cleanup_signaled = False
@@ -753,10 +793,12 @@ print(json.dumps([[r['id'], r['name'], r['host'], r['port'], r['maintenance_db']
             raise ShutdownFailure("Local shutdown post-stop verification failed.") from None
 
     def run(self):
+        self.stage = Stage.FIXTURE
         self.daemon = self.target()["daemon"]
         self.fresh()
         self.verified_fresh = True
         require(not set((*APP_IMAGES, MIGRATION_IMAGE)) & self.images().keys(), "Fixture application images already exist.")
+        self.stage = Stage.SETUP
         mode = self.scope["mode"]
         if self.manual:
             self.manual_fixture()
@@ -768,25 +810,30 @@ print(json.dumps([[r['id'], r['name'], r['host'], r['port'], r['maintenance_db']
         else:
             self.setup_terminal(("provision", "migrate", "grant-runtime"))
 
+        self.stage = Stage.DATABASE
         ready = mode != "provisioning-only"
         cluster = self.database_checks(ready)
         require(not set(APP_IMAGES) & self.images().keys(), "Setup built the application images before docker:dev.")
         if self.manual:
             manual_files = [(self.root / name).read_bytes() for name in ("infrastructure/.env", "webApi/.env.backend")]
         if not self.manual:
+            self.stage = Stage.REGISTRATION
             registration = self.pgadmin()
             self.owned_volumes, _ = self.owned()
             require(set(self.owned_volumes) == set(VOLUMES), "Managed setup did not retain both volumes.")
             credentials = self.record()
+            self.stage = Stage.BINDINGS
             self.verify_bindings(False)
             self.report.append(
                 "Managed credential checks sampled service mounts, running-service diagnostics, Compose, "
                 "build inputs, and available image metadata. Transient Migration exposure and saved layers remain open."
             )
+            self.stage = Stage.REPEAT
             self.npm("setup", *(("--", "--provision-only") if not ready else ()))
             require(credentials == self.record() and self.database_checks(ready) == cluster
                     and self.pgadmin() == registration, "Repeated setup changed credentials, catalog, or registration.")
         if not self.manual:
+            self.stage = Stage.BUILD
             self.command("Build-context credential boundary", [
                 "node", "--test", "infrastructure/test/container-build-boundaries.test.cjs",
             ], timeout=120, bindings={
@@ -798,6 +845,7 @@ print(json.dumps([[r['id'], r['name'], r['host'], r['port'], r['maintenance_db']
             self.report.append("Provisioning verified. Application tables and migration history are absent.")
             return
 
+        self.stage = Stage.COLD
         migration = self.images().get(MIGRATION_IMAGE)
         self.app_start("Cold", signup=True)
         images = self.images()
@@ -806,11 +854,16 @@ print(json.dumps([[r['id'], r['name'], r['host'], r['port'], r['maintenance_db']
         registration = self.pgadmin()
         self.owned_volumes, _ = self.owned()
         require(set(self.owned_volumes) == set(VOLUMES), "The Local stack did not create both named volumes.")
+        self.stage = Stage.BINDINGS
         self.verify_bindings(True)
+        self.stage = Stage.CLEANUP
         self.stop()
+        self.stage = Stage.WARM
         warm_since = time.time_ns()
         self.app_start("Warm", signup=False)
+        self.stage = Stage.EVENTS
         self.verify_no_image_changes(warm_since)
+        self.stage = Stage.RETENTION
         after = self.images()
         require(all(after.get(name) == images.get(name) for name in (*APP_IMAGES, MIGRATION_IMAGE))
                 and self.database_checks(True) == cluster and self.pgadmin() == registration,
@@ -825,6 +878,8 @@ print(json.dumps([[r['id'], r['name'], r['host'], r['port'], r['maintenance_db']
 
 
 def main():
+    scenario = None
+    original_failure = None
     try:
         scope = github_gate("execution", os.environ)
         require(os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted" and os.environ.get("RUNNER_OS") == "Linux",
@@ -850,24 +905,30 @@ def main():
                 "node", "-e", "if (typeof require('node:util').parseEnv !== 'function') process.exit(1)",
             ])
             if scope["authorizations"]["migrate"]:
+                scenario.stage = Stage.SOURCE
                 require(hashlib.sha256((root / SOURCE).read_bytes()).hexdigest() == scope["migration_source_sha256"],
                         "Candidate migration source does not match the reviewed digest.")
             try:
                 scenario.run()
-            except Exception:
+            except Exception as error:
+                original_failure = failure_message(scenario.stage, error)
                 if scenario.verified_fresh:
+                    scenario.stage = Stage.CLEANUP
                     try:
                         scenario.deadline = time.monotonic() + 115
                         scenario.stop()
                     except ShutdownFailure as error:
                         print(f"{error} Runner disposal will retire the fixture.")
                 raise
+            scenario.stage = Stage.CLEANUP
             scenario.deadline = time.monotonic() + 115
             scenario.stop()
+            scenario.stage = Stage.SUMMARY
             with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
                 summary.write("\n## Local integration results\n\n")
                 for line in scenario.report:
                     summary.write(f"- {line}\n")
-    except (Denied, OSError, subprocess.SubprocessError, ValueError, KeyError, IndexError, TypeError, AttributeError) as error:
-        print(str(error) if isinstance(error, Denied) else "Local integration failed during a runner or fixture check.")
+            scenario.stage = Stage.CLEANUP
+    except Exception as error:
+        print(original_failure or failure_message(scenario.stage if scenario else Stage.RUNNER, error))
         raise SystemExit(1) from None
