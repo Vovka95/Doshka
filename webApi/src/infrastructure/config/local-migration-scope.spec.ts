@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { QueryRunner } from 'typeorm';
 import {
     compiledManifest,
     initialMigration,
@@ -8,6 +9,8 @@ import {
     verifyLocalMigrationScope,
     type LocalMigrationScope,
 } from './local-migration-scope';
+
+type Query = QueryRunner['query'];
 
 const manifest = [{ name: initialMigration, sha256: 'a'.repeat(64) }];
 const scope: LocalMigrationScope = {
@@ -37,7 +40,7 @@ test('the manifest hashes the compiled file without importing or executing it', 
 
 test('the approved bootstrap scope reads catalog metadata without history DDL', async () => {
     const query = jest
-        .fn()
+        .fn<ReturnType<Query>, Parameters<Query>>()
         .mockResolvedValue([
             { target: true, hasHistory: false, empty: true, privileges: true },
         ]);
@@ -123,7 +126,7 @@ test('later migration history must match the exact reviewed rows', async () => {
         pending: [next],
     };
     const query = jest
-        .fn()
+        .fn<ReturnType<Query>, Parameters<Query>>()
         .mockResolvedValueOnce([
             { target: true, hasHistory: true, empty: false, privileges: true },
         ])

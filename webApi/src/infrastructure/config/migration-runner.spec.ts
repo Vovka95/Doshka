@@ -224,9 +224,9 @@ test('validates the approved scope under the existing lock before any history or
     const { events, runner, execute } = mockConnection();
     const check = jest
         .spyOn(localScopeModule, 'verifyLocalMigrationScope')
-        .mockImplementation(async () => {
+        .mockImplementation(() => {
             events.push('scope');
-            throw new Error('artifact changed');
+            return Promise.reject(new Error('artifact changed'));
         });
     await expect(
         applyMigrations(input, undefined, approvedScope),
