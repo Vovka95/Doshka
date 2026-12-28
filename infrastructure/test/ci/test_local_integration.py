@@ -6,6 +6,7 @@ import pty
 import select
 import shutil
 import signal
+import subprocess
 import tarfile
 import tempfile
 import time
@@ -16,7 +17,7 @@ from unittest.mock import Mock, call, patch
 from local_approval_relay import Denied, PHASES
 from local_integration import (
     APP_IMAGES, COMPILED, KEYS, MIGRATION_IMAGE, SECRET_FILES, SETUP_TERMINAL_LIMIT, Scenario, VOLUMES,
-    classify_setup_terminal, compiled_digest,
+    Stage, classify_setup_terminal, compiled_digest, failure_message, main,
 )
 
 
@@ -40,6 +41,55 @@ class IntegrationScenarioTest(unittest.TestCase):
         self.scenario.app_start = Mock()
         self.scenario.stop = Mock()
         self.scenario.verify_no_image_changes = Mock()
+
+    def test_failure_categories_never_render_subclass_names_or_payloads(self):
+        for kind in (OSError, subprocess.SubprocessError, ValueError, KeyError, IndexError, TypeError, AttributeError,
+                     Exception):
+            with self.subTest(kind=kind):
+                error = type("SecretSubclass", (kind,), {})("synthetic-secret")
+                self.assertEqual(failure_message(Stage.MIGRATE, error),
+                                 f"Local integration failed during migration approval ({kind.__name__}).")
+
+    def test_artifact_failure_retains_inspection_stage(self):
+        scenario = self.scenario
+        scenario.stage = Stage.GRANT
+        scenario.images = Mock(return_value={MIGRATION_IMAGE: "sha256:" + "a" * 64})
+        scenario.docker.return_value = "synthetic-secret"
+        with self.assertRaises(json.JSONDecodeError) as caught:
+            scenario.artifact()
+        self.assertEqual(failure_message(scenario.stage, caught.exception),
+                         "Local integration failed during migration artifact inspection (ValueError).")
+
+    def test_primary_failure_survives_cleanup_without_disclosing_either_error(self):
+        scenario = self.scenario
+        scenario.images = Mock(return_value={})
+        scenario.database_checks.side_effect = KeyError("database-secret")
+        scenario.stop.side_effect = OSError("cleanup-secret")
+        scenario.command.side_effect = ["candidate", "", "", ""]
+        root = scenario.root
+        workspace = root / "workspace"
+        (workspace / "candidate").mkdir(parents=True)
+        runner = root / "runner"
+        runner.mkdir()
+        env = {"RUNNER_ENVIRONMENT": "github-hosted", "RUNNER_OS": "Linux",
+               "GITHUB_WORKSPACE": str(workspace), "RUNNER_TEMP": str(runner)}
+        scope = {"candidate_sha": "candidate", "authorizations": {"migrate": False}}
+        system = Mock()
+        system.read_text.return_value = 'VERSION_ID="24.04"'
+        system.stat.return_value = Mock(st_mode=0o140000, st_uid=0)
+
+        def path(value):
+            return system if value in ("/etc/os-release", "/var/run/docker.sock") else Path(value)
+
+        with (patch.dict(os.environ, env), patch("local_integration.github_gate", return_value=scope),
+              patch("local_integration.Path", side_effect=path), patch("local_integration.Scenario", return_value=scenario),
+              patch("sys.stdout", new_callable=io.StringIO) as output,
+              patch("sys.stderr", new_callable=io.StringIO) as errors, self.assertRaises(SystemExit) as exit_status):
+            main()
+        self.assertEqual(exit_status.exception.code, 1)
+        scenario.stop.assert_called_once_with()
+        self.assertEqual(output.getvalue(), "Local integration failed during database verification (KeyError).\n")
+        self.assertEqual(errors.getvalue(), "")
 
     def test_provisioning_only_uses_no_migration_or_application_start(self):
         scenario = self.scenario
@@ -173,6 +223,52 @@ class TrustedEvidenceTest(unittest.TestCase):
         self.assertEqual([invocation.args[1] for invocation in scenario.docker.call_args_list],
                          ["image", "create", "inspect", "cp", "rm"])
         self.assertEqual(scenario.docker.call_args.args[-1], container)
+
+    def test_inspection_cleanup_preserves_primary_failure_or_reports_cleanup(self):
+        scenario = self.scenario
+        image, container = "sha256:" + "a" * 64, "b" * 64
+        scenario.images = Mock(return_value={MIGRATION_IMAGE: image})
+        valid = json.dumps([{"Id": container, "Image": image, "State": {"Status": "created"}, "Mounts": []}])
+        for inspection, cleanup, expected in (
+            (["inspection-secret"], Denied("Removal failed."), "migration artifact inspection (ValueError)"),
+            (["inspection-secret"], OSError("cleanup-secret"), "migration artifact inspection (ValueError)"),
+            ([valid, self.archive([COMPILED])], OSError("cleanup-secret"), "cleanup (OSError)"),
+        ):
+            with self.subTest(expected=expected, cleanup=type(cleanup).__name__):
+                scenario.target = Mock()
+                scenario.docker = Mock(side_effect=[
+                    json.dumps([{"Id": image, "Config": {}}]), container, *inspection, cleanup,
+                ])
+                with self.assertRaises((ValueError, OSError)) as caught:
+                    scenario.artifact()
+                self.assertEqual(scenario.target.call_count, 2)
+                self.assertEqual(scenario.docker.call_args.args[1:], ("rm", container))
+                self.assertEqual(failure_message(scenario.stage, caught.exception),
+                                 f"Local integration failed during {expected}.")
+
+    def test_terminal_cleanup_preserves_prompt_failure_or_reports_close_failure(self):
+        scenario = self.scenario
+        for phases, expected in ((("migrate",), "migration approval (KeyError)"), ((), "cleanup (OSError)")):
+            with self.subTest(phases=phases):
+                with (patch("local_integration.tempfile.TemporaryFile", return_value=io.BytesIO()),
+                      patch("local_integration.pty.fork", return_value=(123, 42)),
+                      patch("local_integration.os.set_blocking"),
+                      patch("local_integration.select.select", side_effect=KeyError("prompt-secret")),
+                      patch("local_integration.classify_setup_terminal", return_value=([], True)),
+                      patch("local_integration.os.killpg") as kill,
+                      patch("local_integration.os.waitpid", side_effect=OSError("wait-secret") if phases else None,
+                            return_value=(123, 0)) as wait,
+                      patch("local_integration.os.close", side_effect=OSError("close-secret")) as close,
+                      self.assertRaises((KeyError, OSError)) as caught):
+                    scenario.setup_terminal(phases)
+                if phases:
+                    kill.assert_called_once_with(123, signal.SIGKILL)
+                    wait.assert_called_once_with(123, 0)
+                else:
+                    kill.assert_not_called()
+                close.assert_called_once_with(42)
+                self.assertEqual(failure_message(scenario.stage, caught.exception),
+                                 f"Local integration failed during {expected}.")
 
     def test_privileged_schema_probe_uses_trusted_sql_instead_of_candidate_sql(self):
         candidate = self.root / "infrastructure/postgres"
@@ -457,7 +553,11 @@ run();
             scenario = Scenario(root, root, dispatch())
             scenario.env["PATH"] = os.environ["PATH"]
             observed = {"migrate": MIGRATION, "grant-runtime": RUNTIME}
-            scenario.observe = Mock(side_effect=observed.__getitem__)
+            def observe(phase):
+                self.assertEqual(scenario.stage, {"migrate": Stage.MIGRATE, "grant-runtime": Stage.GRANT}[phase])
+                return observed[phase]
+
+            scenario.observe = Mock(side_effect=observe)
             # Provisioning is covered in the preceding Node test. Start this fixture at its migration phase.
             from local_approval_relay import Relay
             relay = Relay(dispatch())
