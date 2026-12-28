@@ -38,7 +38,9 @@ test('the manifest hashes the compiled file without importing or executing it', 
 test('the approved bootstrap scope reads catalog metadata without history DDL', async () => {
     const query = jest
         .fn()
-        .mockResolvedValue([{ target: true, hasHistory: false, empty: true }]);
+        .mockResolvedValue([
+            { target: true, hasHistory: false, empty: true, privileges: true },
+        ]);
     await verifyLocalMigrationScope(
         { query },
         parseLocalMigrationScope(JSON.stringify(scope)),
@@ -47,10 +49,35 @@ test('the approved bootstrap scope reads catalog metadata without history DDL', 
     );
     expect(query).toHaveBeenCalledTimes(1);
     expect(query.mock.calls[0][0]).toMatch(/^SELECT/);
+    expect(query.mock.calls[0][0]).toContain(
+        'NOT EXISTS (SELECT FROM pg_default_acl)',
+    );
+    expect(query.mock.calls[0][0]).toContain('has_schema_privilege');
+    expect(query.mock.calls[0][0]).toContain('pg_auth_members');
     expect(query.mock.calls[0][0]).not.toMatch(
         /\b(CREATE|ALTER|INSERT|UPDATE|DELETE)\b/,
     );
 });
+
+test.each([false, null, undefined])(
+    'rejects unsafe or incomplete locked privilege evidence (%s)',
+    async (privileges) => {
+        const query = jest
+            .fn()
+            .mockResolvedValue([
+                { target: true, hasHistory: false, empty: true, privileges },
+            ]);
+        await expect(
+            verifyLocalMigrationScope(
+                { query },
+                scope,
+                [initialMigration],
+                manifest,
+            ),
+        ).rejects.toThrow('privileges changed');
+        expect(query).toHaveBeenCalledTimes(1);
+    },
+);
 
 test('artifact content or loaded migration drift prevents querying the database', async () => {
     const query = jest.fn();
@@ -98,7 +125,7 @@ test('later migration history must match the exact reviewed rows', async () => {
     const query = jest
         .fn()
         .mockResolvedValueOnce([
-            { target: true, hasHistory: true, empty: false },
+            { target: true, hasHistory: true, empty: false, privileges: true },
         ])
         .mockResolvedValueOnce([
             { name: initialMigration, timestamp: '1772654285984' },
@@ -114,4 +141,29 @@ test('later migration history must match the exact reviewed rows', async () => {
     expect(query.mock.calls[1][0]).toMatch(
         /^SELECT name, timestamp::text FROM public.migrations/,
     );
+    query
+        .mockResolvedValueOnce([
+            { target: true, hasHistory: true, empty: false, privileges: true },
+        ])
+        .mockResolvedValueOnce([
+            { name: initialMigration, timestamp: '1772654285985' },
+        ]);
+    await verifyLocalMigrationScope(
+        { query },
+        later,
+        [initialMigration, next],
+        nextManifest,
+    );
+    query.mockResolvedValueOnce([
+        { target: true, hasHistory: true, empty: false, privileges: false },
+    ]);
+    await expect(
+        verifyLocalMigrationScope(
+            { query },
+            later,
+            [initialMigration, next],
+            nextManifest,
+        ),
+    ).rejects.toThrow('privileges changed');
+    expect(query).toHaveBeenCalledTimes(5);
 });

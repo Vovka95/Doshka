@@ -123,6 +123,13 @@ async function prepareSchema(ops, managed, snapshot, state, cluster, initial = t
         throw new Error('Stop the Local application before applying migrations or Runtime grants.');
     }
 
+    async function verifyPrerequisites() {
+        const inventory = await ops.inventory(snapshot);
+        if (inventory.state !== 'provisioned' || inventory.cluster !== cluster) {
+            throw new Error('Local migration prerequisites changed. Review the cluster and privileges before retrying.');
+        }
+    }
+
     async function revalidate(expected) {
         ops.assertTarget();
         const current = ops.resources();
@@ -132,6 +139,8 @@ async function prepareSchema(ops, managed, snapshot, state, cluster, initial = t
     }
 
     if (state.state === 'unapplied' || !initial) {
+        // A saved artifact identifies the batch, not the current role grants.
+        if (initial && prior) await verifyPrerequisites();
         const artifact = await ops.artifact(initial ? prior?.image : undefined);
         if (initial && prior && !same(prior, artifact)) {
             throw new Error('The previously approved initial artifact changed. Review recovery before retrying.');
@@ -149,6 +158,7 @@ async function prepareSchema(ops, managed, snapshot, state, cluster, initial = t
         await ops.confirm('migrate', { ...ops.target, installation: record.id, project: record.project,
             database: record.database, cluster, volume: snapshot.volumes.db_data, ...execution });
         await revalidate(state);
+        if (initial) await verifyPrerequisites();
         if (initial && !prior) migrationIntent.write(JSON.stringify({ installation: record.id, cluster, artifact }));
         await ops.migrate(execution);
         const applied = await ops.schema(ops.resources());

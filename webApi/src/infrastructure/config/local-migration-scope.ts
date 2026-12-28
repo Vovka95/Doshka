@@ -90,21 +90,58 @@ export async function verifyLocalMigrationScope(
     ) {
         throw new Error('Approved Local migration artifact or batch changed');
     }
+    // Recheck the managed role contract on the locked Migration connection.
+    // The host inventory alone cannot detect changes during confirmation.
     const [state] = (await runner.query(
         `SELECT host(inet_server_addr()) = $1
             AND extract(epoch FROM pg_postmaster_start_time())::text = $2
             AND inet_server_port() = 5432 AS target,
             to_regclass('public.migrations') IS NOT NULL AS "hasHistory",
             (SELECT count(*) FROM pg_class WHERE relnamespace = 'public'::regnamespace) = 0
-                AND (SELECT count(*) FROM pg_type WHERE typnamespace = 'public'::regnamespace) = 0 AS empty`,
+                AND (SELECT count(*) FROM pg_type WHERE typnamespace = 'public'::regnamespace) = 0 AS empty,
+            NOT EXISTS (SELECT FROM pg_default_acl)
+            AND (SELECT count(*) FROM pg_roles r
+                WHERE r.rolname IN ('doshka_runtime', 'doshka_migration')
+                AND rolcanlogin AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolbypassrls OR rolreplication OR rolinherit)
+                AND rolvaliduntil IS NULL
+                AND NOT EXISTS (SELECT FROM pg_auth_members WHERE member = r.oid OR roleid = r.oid)
+                AND NOT EXISTS (SELECT FROM pg_db_role_setting WHERE setrole = r.oid)
+                AND has_database_privilege(r.oid, current_database(), 'connect')
+                AND NOT has_database_privilege(r.oid, current_database(), 'create, temporary, connect with grant option')
+                AND NOT has_database_privilege(r.oid, 'postgres', 'connect')
+                AND NOT has_database_privilege(r.oid, 'template1', 'connect')
+                AND has_schema_privilege(r.oid, 'public', 'usage')
+                AND NOT has_schema_privilege(r.oid, 'public', 'usage with grant option, create with grant option')
+                AND has_schema_privilege(r.oid, 'public', 'create') = (r.rolname = 'doshka_migration')
+                AND NOT EXISTS (SELECT FROM pg_namespace n WHERE n.nspname <> 'public'
+                    AND has_schema_privilege(r.oid, n.oid, 'create'))
+                AND has_function_privilege(r.oid, to_regprocedure('public.uuid_generate_v4()'), 'execute')
+                AND NOT has_function_privilege(r.oid, to_regprocedure('public.uuid_generate_v4()'), 'execute with grant option')
+                AND (r.rolname <> 'doshka_runtime' OR (
+                    NOT coalesce(has_table_privilege(r.oid, to_regclass('public.migrations'),
+                        'select, insert, update, delete, truncate, references, trigger'), false)
+                    AND NOT coalesce(has_any_column_privilege(r.oid, to_regclass('public.migrations'),
+                        'select, insert, update, references'), false)
+                    AND NOT coalesce(has_sequence_privilege(r.oid, to_regclass('public.migrations_id_seq'),
+                        'usage, select, update'), false)
+                ))
+            ) = 2 AS privileges`,
         [scope.address, scope.started],
-    )) as { target: boolean; hasHistory: boolean; empty: boolean }[];
+    )) as {
+        target: boolean;
+        hasHistory: boolean;
+        empty: boolean;
+        privileges: boolean;
+    }[];
     if (
         !state?.target ||
         state.hasHistory !== scope.hasHistory ||
         (scope.initial && !state.empty)
     ) {
         throw new Error('Approved Local migration target or schema changed');
+    }
+    if (state.privileges !== true) {
+        throw new Error('Approved Local migration privileges changed');
     }
     const history = state.hasHistory
         ? ((await runner.query(

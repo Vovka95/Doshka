@@ -33,14 +33,23 @@ WITH runtime AS (SELECT oid FROM pg_roles WHERE rolname = 'doshka_runtime'), req
             AND EXISTS (SELECT FROM pg_database WHERE datname = current_database() AND pg_get_userbyid(datdba) = session_user)
             AND EXISTS (SELECT FROM pg_extension WHERE extname = 'uuid-ossp'
                 AND extnamespace = 'public'::regnamespace AND pg_get_userbyid(extowner) = session_user)
-            AND (SELECT count(*) FROM pg_roles WHERE rolname IN ('doshka_runtime', 'doshka_migration')
-                AND rolcanlogin AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolbypassrls OR rolreplication)
-                AND NOT EXISTS (SELECT FROM pg_auth_members WHERE member = pg_roles.oid)) = 2
-            AND has_database_privilege((SELECT oid FROM runtime), current_database(), 'CONNECT')
-            AND NOT has_database_privilege((SELECT oid FROM runtime), current_database(), 'CREATE, TEMPORARY, CONNECT WITH GRANT OPTION')
-            AND has_schema_privilege((SELECT oid FROM runtime), 'public', 'USAGE')
-            AND NOT has_schema_privilege((SELECT oid FROM runtime), 'public', 'CREATE, USAGE WITH GRANT OPTION')
-            AND coalesce(has_function_privilege((SELECT oid FROM runtime), to_regprocedure('public.uuid_generate_v4()'), 'EXECUTE'), false)
+            AND NOT EXISTS (SELECT FROM pg_default_acl)
+            AND (SELECT count(*) FROM pg_roles r WHERE rolname IN ('doshka_runtime', 'doshka_migration')
+                AND rolcanlogin AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolbypassrls OR rolreplication OR rolinherit)
+                AND rolvaliduntil IS NULL
+                AND NOT EXISTS (SELECT FROM pg_auth_members WHERE member = r.oid OR roleid = r.oid)
+                AND NOT EXISTS (SELECT FROM pg_db_role_setting WHERE setrole = r.oid)
+                AND has_database_privilege(r.oid, current_database(), 'CONNECT')
+                AND NOT has_database_privilege(r.oid, current_database(), 'CREATE, TEMPORARY, CONNECT WITH GRANT OPTION')
+                AND NOT has_database_privilege(r.oid, 'postgres', 'CONNECT')
+                AND NOT has_database_privilege(r.oid, 'template1', 'CONNECT')
+                AND has_schema_privilege(r.oid, 'public', 'USAGE')
+                AND NOT has_schema_privilege(r.oid, 'public', 'USAGE WITH GRANT OPTION, CREATE WITH GRANT OPTION')
+                AND has_schema_privilege(r.oid, 'public', 'CREATE') = (rolname = 'doshka_migration')
+                AND NOT EXISTS (SELECT FROM pg_namespace n WHERE n.nspname <> 'public'
+                    AND has_schema_privilege(r.oid, n.oid, 'CREATE'))
+                AND has_function_privilege(r.oid, to_regprocedure('public.uuid_generate_v4()'), 'EXECUTE')
+                AND NOT has_function_privilege(r.oid, to_regprocedure('public.uuid_generate_v4()'), 'EXECUTE WITH GRANT OPTION')) = 2
             AND NOT EXISTS (SELECT FROM pg_class WHERE relnamespace = 'public'::regnamespace AND pg_get_userbyid(relowner) = 'doshka_runtime')
             AS identity,
         NOT EXISTS (SELECT FROM pg_class WHERE relnamespace = 'public'::regnamespace)
@@ -79,7 +88,8 @@ WITH runtime AS (SELECT oid FROM pg_roles WHERE rolname = 'doshka_runtime'), req
             AND has_table_privilege((SELECT oid FROM runtime), oid, 'DELETE') = (name <> 'user')
             AND NOT has_table_privilege((SELECT oid FROM runtime), oid,
                 'TRUNCATE, REFERENCES, TRIGGER, SELECT WITH GRANT OPTION, INSERT WITH GRANT OPTION, UPDATE WITH GRANT OPTION, DELETE WITH GRANT OPTION')
-            AND NOT has_any_column_privilege((SELECT oid FROM runtime), oid, 'REFERENCES')) = 3
+            AND NOT has_any_column_privilege((SELECT oid FROM runtime), oid,
+                'REFERENCES, SELECT WITH GRANT OPTION, INSERT WITH GRANT OPTION, UPDATE WITH GRANT OPTION')) = 3
             AS grants_match,
         NOT coalesce(has_table_privilege((SELECT oid FROM runtime), to_regclass('public.migrations'),
             'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER'), false)

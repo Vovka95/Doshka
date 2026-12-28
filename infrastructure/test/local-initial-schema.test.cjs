@@ -38,6 +38,7 @@ function fixture(state = 'unapplied', receipt = undefined) {
         assertTarget() { calls.push('target'); },
         resources: () => structuredClone(snapshot),
         schema: () => structuredClone(catalog),
+        inventory() { calls.push('inventory'); return { state: 'provisioned', cluster }; },
         artifact(image) { calls.push('artifact'); if (image) assert.equal(image, artifact.image); return artifact; },
         async confirm(kind, scope) { calls.push(kind); assert.equal(scope.cluster, cluster); },
         migrate(scope) {
@@ -61,7 +62,7 @@ function fixture(state = 'unapplied', receipt = undefined) {
 test('initial setup requires independent exact migration and grant approvals', async () => {
     const { ops, managed, snapshot, catalog, cluster, calls } = fixture();
     await prepareSchema(ops, managed, snapshot, structuredClone(catalog), cluster);
-    assert.deepEqual(calls, ['artifact', 'migrate', 'target', 'record', 'migration', 'grant-runtime', 'target', 'grants', 'runtime']);
+    assert.deepEqual(calls, ['artifact', 'migrate', 'target', 'inventory', 'record', 'migration', 'grant-runtime', 'target', 'grants', 'runtime']);
 });
 
 test('retry of an unapplied migration reuses the approved image but requires fresh confirmation', async () => {
@@ -69,8 +70,59 @@ test('retry of an unapplied migration reuses the approved image but requires fre
     ops.confirm = async () => { throw new Error('cancelled'); };
     const original = managed.migrationIntent.read();
     await assert.rejects(prepareSchema(ops, managed, snapshot, structuredClone(catalog), cluster), /cancelled/);
-    assert.deepEqual(calls, ['artifact']);
+    assert.deepEqual(calls, ['inventory', 'artifact']);
     assert.equal(managed.migrationIntent.read(), original);
+});
+
+test('a valid retry checks prerequisites twice and preserves the existing checkpoint', async () => {
+    const { ops, managed, snapshot, catalog, cluster, calls } = fixture('unapplied', true);
+    const original = managed.migrationIntent.read();
+    await prepareSchema(ops, managed, snapshot, structuredClone(catalog), cluster);
+    assert.deepEqual(calls, ['inventory', 'artifact', 'migrate', 'target', 'inventory', 'migration',
+        'grant-runtime', 'target', 'grants', 'runtime']);
+    assert.equal(managed.migrationIntent.read(), original);
+});
+
+test('an unrecognized prerequisite inventory or changed cluster blocks retry before artifact inspection', async () => {
+    for (const result of [{ state: 'unknown', cluster: '123456' }, { state: 'provisioned', cluster: '999' }]) {
+        const { ops, managed, snapshot, catalog, cluster, calls } = fixture('unapplied', true);
+        ops.inventory = () => result;
+        await assert.rejects(prepareSchema(ops, managed, snapshot, catalog, cluster), /prerequisites changed/);
+        assert.deepEqual(calls, []);
+    }
+});
+
+test('privilege drift during approval prevents checkpoint writes, migration and grants', async () => {
+    for (const retry of [false, true]) {
+        const { ops, managed, snapshot, catalog, cluster, calls } = fixture('unapplied', retry || undefined);
+        const original = managed.migrationIntent.read();
+        ops.confirm = async () => {
+            calls.push('confirmed');
+            ops.inventory = () => ({ state: 'unknown', cluster });
+        };
+        await assert.rejects(prepareSchema(ops, managed, snapshot, catalog, cluster), /prerequisites changed/);
+        assert.deepEqual(calls, [...(retry ? ['inventory'] : []), 'artifact', 'confirmed', 'target']);
+        assert.equal(managed.migrationIntent.read(), original);
+    }
+});
+
+test('readiness SQL gates classification on default ACLs, private history and non-delegable column grants', () => {
+    const sql = require('node:fs').readFileSync(path.join(root, 'infrastructure/postgres/local-schema-state.sql'), 'utf8')
+        .replace(/\s+/g, ' ');
+    assert.match(sql, /AND NOT EXISTS \(SELECT FROM pg_default_acl\)/);
+    assert.match(sql, /NOT EXISTS \(SELECT FROM pg_namespace n WHERE n.nspname <> 'public' AND has_schema_privilege\(r.oid, n.oid, 'CREATE'\)/);
+    assert.match(sql, /NOT has_any_column_privilege\(\(SELECT oid FROM runtime\), oid, 'REFERENCES, SELECT WITH GRANT OPTION, INSERT WITH GRANT OPTION, UPDATE WITH GRANT OPTION'\)/);
+    for (const check of ['has_table_privilege', 'has_any_column_privilege']) {
+        assert.ok(sql.includes(`NOT coalesce(${check}((SELECT oid FROM runtime), to_regclass('public.migrations')`));
+    }
+    assert.match(sql, /WHEN identity IS NOT TRUE OR history_private IS NOT TRUE THEN 'unknown'/);
+});
+
+test('unknown privilege state prevents both grant recovery and daily startup', async () => {
+    const { ops, managed, snapshot, catalog, cluster, calls } = fixture('unknown', true);
+    await assert.rejects(prepareSchema(ops, managed, snapshot, catalog, cluster), /privileges are unexpected/);
+    await assert.rejects(managedDaily('dev', ops, managed, root), /privileges are unexpected/);
+    assert.deepEqual(calls, ['database-readiness']);
 });
 
 test('a committed migration resumes at grant confirmation without rebuilding or rerunning migration', async () => {
