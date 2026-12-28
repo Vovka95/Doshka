@@ -170,7 +170,7 @@ function setupConfiguration(report = true) {
             const volumes = query(['volume', 'ls', '--format', '{{.Name}}']).split('\n');
             const containers = query(['ps', '-aq', '--filter', `label=com.docker.compose.project=${project}`]);
             const networks = query(['network', 'ls', '-q', '--filter', `label=com.docker.compose.project=${project}`]);
-            if (volumeNames.some((volume) => volumes.includes(project + '_' + volume)) || containers || networks) {
+            if ([...volumeNames, 'mailpit_data'].some((volume) => volumes.includes(project + '_' + volume)) || containers || networks) {
                 throw new Error('Existing Local project resources were found. Managed setup does not adopt existing installations.');
             }
         },
@@ -232,6 +232,9 @@ async function main() {
         await confirmRemoval(context);
     }
     const files = managed ? [base] : [base, manual];
+    if (managed && ['ps', 'logs'].includes(command)) {
+        files.push('infrastructure/docker-compose.managed.yml');
+    }
     if (command === 'migration:run') {
         files.push(migration);
     }

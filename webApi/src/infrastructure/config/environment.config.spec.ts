@@ -85,6 +85,12 @@ describe('environment selection', () => {
         expect(() => required(loaded, 'PORT')).toThrow('PORT');
     });
 
+    test('a manual settings file cannot select managed capture', () => {
+        expect(() =>
+            loadRuntimeInputs(local, () => 'DOSHKA_MANAGED_RUNTIME=true'),
+        ).toThrow('APP_ENV');
+    });
+
     test('managed Local selects only the fixed Runtime secret', () => {
         const read = jest.fn(() => `JWT_SECRET=${canary}`);
         const input = { ...local, DOSHKA_MANAGED_RUNTIME: 'true' };

@@ -301,17 +301,24 @@ function schemaOperations(options, managed) {
             if (snapshot.containers.pgadmin?.state !== 'running') {
                 ops.ensure('pgadmin', snapshot.containers.pgadmin, settings.DATABASE_USERNAME);
             }
-            if (missing.length || snapshot.containers.pgadmin?.state !== 'running') {
-                ops.assertTarget();
-                if (!same(schema(ops.resources()), expected)) {
-                    throw new Error('Local schema readiness changed before application startup.');
-                }
+            // Only the inbox may pull its pinned image. Wait for its bundled readiness check.
+            ops.assertTarget();
+            compose([base, managedFile], [
+                'up', '-d', '--no-deps', '--no-recreate', '--no-build', '--pull', 'missing',
+                '--wait', '--wait-timeout', '60', 'mailpit',
+            ], {}, 240000);
+            ops.assertTarget();
+            const ready = ops.resources();
+            if (ready.containers.mailpit?.state !== 'running'
+                || ready.volumes.db_data !== snapshot.volumes.db_data
+                || !same(schema(ready), expected)) {
+                throw new Error('Local inbox or database readiness changed before application startup.');
             }
             compose([base, managedFile], ['up', '-d', '--no-deps', '--no-recreate', '--no-build', '--pull', 'never', ...services],
                 { DOSHKA_RUNTIME_CONFIG_SECRET, DOSHKA_PGADMIN_PRESET: pgAdminPreset(settings.DATABASE_USERNAME, record.database) });
         },
         stop() {
-            compose([base], ['down']);
+            compose([base, managedFile], ['down']);
         },
     };
 }

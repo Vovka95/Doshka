@@ -342,30 +342,36 @@ const scenario = fs.readFileSync(path.join(__dirname, 'mock'), 'utf8');
 const args = process.argv.slice(4);
 const [resource, action] = args;
 const expected = 'infrastructure|fixture-installation';
+const mail = scenario.startsWith('mail');
+const service = mail ? 'mailpit' : 'database';
+const volume = mail ? 'mailpit_data' : 'db_data';
 if (resource === 'network' && action === 'ls') {
     console.log('infrastructure_default');
 } else if (resource === 'network' && action === 'inspect') {
     console.log('fixture-network|' + expected);
 } else if (resource === 'volume' && action === 'ls') {
-    console.log('infrastructure_db_data');
+    console.log('infrastructure_' + volume);
 } else if (resource === 'volume' && action === 'inspect') {
-    console.log('2026-01-01T00:00:00Z|local|db_data|' +
+    console.log('2026-01-01T00:00:00Z|local|' + volume + '|' +
         (scenario === 'foreign' ? 'infrastructure|another-installation' : expected));
 } else if (resource === 'ps') {
-    console.log('a'.repeat(64) + '|infrastructure-database-1|running|infrastructure|database|fixture-installation');
+    console.log('a'.repeat(64) + '|infrastructure-' + service + '-1|running|infrastructure|' + service + '|fixture-installation');
 } else if (resource === 'inspect') {
     const format = args.at(-1);
     if (format.includes('.Mounts')) {
         console.log(JSON.stringify([{
-            Type: 'volume', Name: scenario === 'wrong-mount' ? 'foreign' : 'infrastructure_db_data',
-            Destination: '/var/lib/postgresql/data',
+            Type: 'volume', Name: scenario.endsWith('wrong-mount') ? 'foreign' : 'infrastructure_' + volume,
+            Destination: mail ? '/data' : '/var/lib/postgresql/data',
         }]));
     } else if (format.includes('.Config.Image')) {
-        console.log('postgres:16');
+        console.log(mail ? 'axllent/mailpit:v1.35.1' : 'postgres:16');
     } else if (format.includes('.NetworkSettings.Networks')) {
         console.log(JSON.stringify({ infrastructure_default: { NetworkID: 'fixture-network', IPAddress: '172.20.0.2' } }));
     } else if (format.includes('.HostConfig.PortBindings')) {
-        console.log(JSON.stringify({ '5432/tcp': [{ HostIp: '127.0.0.1', HostPort: '5432' }] }));
+        console.log(JSON.stringify(mail ? {
+            '8025/tcp': [{ HostIp: scenario === 'mail-public' ? '0.0.0.0' : '127.0.0.1', HostPort: '8025' }],
+            '1025/tcp': scenario === 'mail-smtp' ? [{ HostIp: '127.0.0.1', HostPort: '1025' }] : undefined,
+        } : { '5432/tcp': [{ HostIp: '127.0.0.1', HostPort: '5432' }] }));
     } else {
         process.exitCode = 99;
     }
@@ -378,6 +384,12 @@ if (resource === 'network' && action === 'ls') {
         env: { PATH: bin }, target, readTarget: () => target,
     }, { settings, record, verify() {} });
 
+    fs.writeFileSync(mock, 'mail');
+    assert.equal(adapter.resources().containers.mailpit.address, '172.20.0.2');
+    for (const scenario of ['mail-public', 'mail-smtp', 'mail-wrong-mount']) {
+        fs.writeFileSync(mock, scenario);
+        assert.throws(() => adapter.resources(), /Local resources could not be verified/);
+    }
     fs.writeFileSync(mock, 'verified');
     assert.equal(adapter.resources().containers.database.address, '172.20.0.2');
     fs.writeFileSync(mock, 'foreign');

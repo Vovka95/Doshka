@@ -11,7 +11,7 @@ The diagrams and operating procedures describe the target. [Repository evidence]
 | Frontend | React via Vite | Disposable build or browser harness | Isolated review build | Vercel SPA |
 | Backend | Compose NestJS | Disposable per run | Dedicated non-production API | Render NestJS |
 | Database | Persistent local PostgreSQL | Fresh PostgreSQL per run | Isolated review database | Neon PostgreSQL |
-| Email | API-owned temporary mailbox | Fake or capture | Capture only | Resend |
+| Email | Mailpit (managed) or temporary files (manual) | Fake or capture | Capture only | Resend |
 | Credentials | Developer-local | Run-specific | Review-scoped | Protected live service identities |
 | Data ownership | Developer, synthetic | Test runner, fixtures | Review owner, synthetic | Customer data under restricted custody |
 | DB roles | Local Runtime and Migration | Test Runtime and Migration, separate fixture setup | Review Runtime and Migration | Restricted Runtime, gated Migration |
@@ -37,7 +37,7 @@ flowchart LR
   subgraph Compose
     Web[React and Vite]
     API[NestJS] --> DB[PostgreSQL]
-    API --> Mail[Private temporary mailbox]
+    API --> Mail[Managed Mailpit or manual temporary files]
     Admin[Optional pgAdmin] --> DB
     LocalMigration[Local Migration role] --> DB
     DB --> Volume[Persistent local volume]
@@ -46,7 +46,7 @@ flowchart LR
 
 1. Select Local explicitly. Prepare untracked settings from reviewed placeholders, verify targets and mail capture, and identify existing volumes and their owner. Stop if the database or outbound effects are uncertain.
 2. Build from the repository root, start PostgreSQL and wait for readiness. Review pending migrations and preservation needs before applying approved changes with Local Migration. Seed only the intended development dataset with repeatable synthetic records. Preserve unrelated rows.
-3. Start the API in capture mode and start Vite as needed. The API creates its mailbox during initialization. Check readiness and follow the [Local Compose smoke test](../development/environment-configuration.md#local-compose-email-smoke-test). Run workspace lint and builds, then use the disposable test path below. Record revision, checks and sanitized failures.
+3. Start the API in capture mode and start Vite as needed. Managed startup waits for Mailpit. A manual API creates its temporary mailbox during initialization. Check readiness and follow the [Local Compose smoke test](../development/environment-configuration.md#local-compose-email-smoke-test). Run workspace lint and builds, then use the disposable test path below. Record revision, checks and sanitized failures.
 4. Stop services while retaining data. Treat both database and administration volumes as valuable. Obtain explicit confirmation of the exact target and preservation plan before any destructive operation.
 
 **INFRA-003 — Email.** Route ordinary development mail into Mailpit or equivalent with no forwarding. Automated tests use fakes or capture. Only a separately authorized integration check may use live Resend outside Production. Require non-production credentials, synthetic content, an explicit recipient allowlist and bounded sends. Return to capture afterward. Never fall back to live mail on capture failure.
@@ -215,7 +215,7 @@ Static observations only. No standalone infrastructure or configuration audit re
 
 | Evidence | Difference or risk |
 |---|---|
-| [Compose](../../infrastructure/docker-compose.yml), [API image](../../infrastructure/docker/webApi.Dockerfile) and [client image](../../infrastructure/docker/webClient.Dockerfile) | Node 20 development images, source mounts, PostgreSQL 16 with readiness dependency, pgAdmin and named db_data and pgadmin_data volumes exist. Compose derives container names from the project. Published ports bind to loopback, and the fixed Local application ports require separate network isolation for parallel full stacks. [Email wiring](../../webApi/src/infrastructure/email/email.module.ts) selects a private temporary mailbox for Local, a fake or private capture for Test, and Resend for Production. See the [inspection procedure](../development/environment-configuration.md#inspect-local-authentication-email). |
+| [Compose](../../infrastructure/docker-compose.yml), [API image](../../infrastructure/docker/webApi.Dockerfile) and [client image](../../infrastructure/docker/webClient.Dockerfile) | Node 20 development images, source mounts, PostgreSQL 16 with readiness dependency, pgAdmin and named db_data and pgadmin_data volumes exist. Compose derives container names from the project. Published ports bind to loopback, and the fixed Local application ports require separate network isolation for parallel full stacks. [Email wiring](../../webApi/src/infrastructure/email/email.module.ts) selects persistent [Mailpit](../../infrastructure/docker-compose.managed.yml) for Managed Local, a private temporary mailbox for manual Local, a fake or private capture for Test, and Resend for Production. See the [inspection procedure](../development/environment-configuration.md#inspect-local-authentication-email). |
 | Ignored infrastructure/.env, webApi/.env.backend and webClient/.env.frontend | The [configuration contract](../development/environment-configuration.md) links placeholder examples. Both Compose builds use the repository root with separate [API](../../infrastructure/docker/webApi.Dockerfile.dockerignore) and [Frontend](../../infrastructure/docker/webClient.Dockerfile.dockerignore) allowlists. The [root policy](../../.dockerignore) is the fallback. Compose injects service-specific values. Local loaders read mounted files and prioritize process settings. Build exclusions do not restrict runtime mounts. The tracked pgAdmin pgpass path still requires separate exposure review. No credential contents assessed. |
 | [Root scripts](../../package.json) | The Local runner pins the base Compose file and project, validates Local target inputs and uses the `database` service key for the manual installation’s database shell. Ordinary startup excludes the migration overlay. Shutdown preserves named volumes. The manual-only maintenance command requires interactive volume-removal confirmation. See the [Local Docker commands](../development/environment-configuration.md#local-docker-commands). |
 | [Runtime](../../webApi/src/infrastructure/config/typeorm.config.ts) and [Migration](../../webApi/src/infrastructure/config/typeorm-data-source.ts) | Runtime requires `DATABASE_URL` and Migration requires `MIGRATION_DATABASE_URL`. Both validate targets, disable synchronization and request certificate verification when TLS is enabled. The [role provisioning guide](../development/database-role-provisioning.md#restrictions-and-evidence) records disposable role and TLS evidence. Effective identities and TLS negotiation on deployed targets and tenant RLS enforcement remain unverified. Mandatory channel binding blocks the existing Neon configuration. |

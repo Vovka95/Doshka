@@ -4,14 +4,14 @@ const { join } = require('node:path');
 const { parseEnv } = require('node:util');
 const { installationKey } = require('./local-managed-config.cjs');
 
-const services = ['database', 'doshka_web_api', 'doshka_web_client', 'pgadmin'];
+const baseServices = ['database', 'doshka_web_api', 'doshka_web_client', 'pgadmin'];
 const containerStates = ['created', 'restarting', 'running', 'removing', 'paused', 'exited', 'dead'];
 const portSettings = ['PORT', 'FRONTEND_PORT', 'DATABASE_PORT', 'PGADMIN_PORT'];
 
 function inspectSettings(root, envFile, validateSettings, report) {
     if (typeof parseEnv !== 'function') {
         report('BLOCKED', 'Use a Node.js version that provides util.parseEnv.');
-        return [];
+        return { ports: [], managed: false };
     }
 
     let settings;
@@ -30,19 +30,21 @@ function inspectSettings(root, envFile, validateSettings, report) {
     }
 
     if (!settings) {
-        return [];
+        return { ports: [], managed: false };
     }
     try {
         validateSettings(settings);
     } catch (error) {
         report('BLOCKED', error.message);
-        return [];
+        return { ports: [], managed: false };
     }
     report('PASS', 'Infrastructure Local settings and configured ports passed validation.');
     if (managed) {
         report('INFO', 'Managed configuration is present. Credential record and provisioning state are unverified.');
     }
-    return portSettings.map((key) => [key, settings[key]]);
+    const ports = portSettings.map((key) => [key, settings[key]]);
+    if (managed) ports.push(['Mailpit (8025)', '8025']);
+    return { ports, managed };
 }
 
 function checkVolumes(query, project, volumeNames, report) {
@@ -65,7 +67,7 @@ function checkVolumes(query, project, volumeNames, report) {
     }
 }
 
-function checkContainers(query, project, report) {
+function checkContainers(query, project, services, report) {
     const records = query([
         'ps', '-a', '--filter', `label=com.docker.compose.project=${project}`, '--format',
         '{{.Label "com.docker.compose.service"}}|{{.State}}|{{.Status}}',
@@ -114,7 +116,7 @@ function doctor({ root, project, volumeNames, envFile, validateSettings, localCo
         }
         console.log(`[${status}] ${message}`);
     };
-    const ports = inspectSettings(root, envFile, validateSettings, report);
+    const { ports, managed } = inspectSettings(root, envFile, validateSettings, report);
     const dockerEnv = Object.fromEntries(
         ['PATH', 'HOME', 'DOCKER_CONFIG', 'DOCKER_CONTEXT', 'XDG_CONFIG_HOME', 'XDG_RUNTIME_DIR']
             .filter((key) => process.env[key] !== undefined)
@@ -146,8 +148,8 @@ function doctor({ root, project, volumeNames, envFile, validateSettings, localCo
             throw new Error('The selected Docker daemon must use Linux containers.');
         }
         report('PASS', 'Docker Compose and a Linux daemon are reachable through a Local socket.');
-        checkVolumes(onContext, project, volumeNames, report);
-        checkContainers(onContext, project, report);
+        checkVolumes(onContext, project, managed ? [...volumeNames, 'mailpit_data'] : volumeNames, report);
+        checkContainers(onContext, project, managed ? [...baseServices, 'mailpit'] : baseServices, report);
         checkPublishedPorts(onContext, project, ports, report);
     } catch (error) {
         report('BLOCKED', error.message);
