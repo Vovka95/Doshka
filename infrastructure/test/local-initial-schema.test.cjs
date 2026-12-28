@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const { test } = require('node:test');
-const { managedDaily, prepareSchema, reviewedBatch } = require('../local-initial-schema.cjs');
+const { resetLocal, managedDaily, prepareSchema, reviewedBatch } = require('../local-initial-schema.cjs');
 
 const name = 'InitSchema1772654285985';
 const history = [{ name, timestamp: '1772654285985' }];
@@ -205,6 +205,7 @@ if (args[2] === 'image' && args[3] === 'ls') console.log('infrastructure-doshka_
 else if (args[2] === 'compose' && args.at(-1) === 'pgadmin') process.exit(0);
 else if (args[2] === 'image') console.log('${artifact.image}');
 else if (args[2] === 'compose' && args.at(-1) === 'down') process.exit(0);
+else if (args[2] === 'exec' && args[args.indexOf('local-provision') - 1]?.includes(' -v ON_ERROR_STOP=1 ')) console.log('reset-complete');
 else if (args[2] === 'run') console.log('Database system identifier: 999999');
 else if (args[2] === 'compose' && process.env.DOSHKA_LOCAL_MIGRATION_IMAGE === '${artifact.image}') console.log('Migrations applied: 1');
 else process.exitCode = 99;
@@ -214,7 +215,7 @@ else process.exitCode = 99;
     const adapter = schemaOperations({
         root, project: 'infrastructure', env: { PATH: bin }, target, readTarget: () => target,
     }, {
-        settings: {}, record: { database: 'doshka_local', credentials: { admin: 'synthetic-secret', migration: 'synthetic-migration' } }, verify() {},
+        settings: { DATABASE_USERNAME: 'fixture_admin' }, record: { database: 'doshka_local', credentials: { admin: 'synthetic-secret', migration: 'synthetic-migration' } }, verify() {},
     });
     return { adapter, readCalls: () => fs.readFileSync(capture, 'utf8').trim().split('\n').map(JSON.parse) };
 }
@@ -274,4 +275,132 @@ test('failed Mailpit readiness prevents application startup', (t) => {
     assert.deepEqual(commands.map((args) => args.at(-1)), ['pgadmin', 'mailpit']);
     assert.ok(commands[1].includes('infrastructure/docker-compose.managed.yml'));
     assert.deepEqual(commands[1].slice(-6), ['--pull', 'missing', '--wait', '--wait-timeout', '60', 'mailpit']);
+});
+
+function resetFixture() {
+    const f = fixture('ready', true);
+    f.catalog.initialObjectsOnly = true;
+    f.snapshot.containers.database.state = 'running';
+    f.ops.auth = () => f.calls.push('auth');
+    f.ops.reset = (snapshot, state) => {
+        assert.deepEqual(snapshot, f.snapshot);
+        assert.deepEqual(state, f.catalog);
+        f.calls.push('truncate');
+    };
+    f.run = () => resetLocal(f.ops, f.managed, root);
+    return f;
+}
+
+test('reset requires fresh approval before database startup and rechecks both logins on each reset', async () => {
+    const f = resetFixture();
+    delete f.snapshot.containers.database;
+    f.ops.startVerifiedDatabase = (snapshot, cluster) => {
+        assert.equal(cluster, f.cluster);
+        f.calls.push('database-readiness');
+        f.snapshot.containers.database = { state: 'running', address: '172.20.0.2' };
+        return structuredClone(f.catalog);
+    };
+    for (let i = 0; i < 2; i++) {
+        assert.equal(await f.run(), 0);
+        assert.deepEqual(f.calls.splice(0).filter((call) => call !== 'target'),
+            ['reset', 'database-readiness', 'auth', 'truncate', 'auth']);
+    }
+});
+
+test('cancelled or interrupted approval and target changes cannot start a database or delete records', async () => {
+    for (const change of ['cancel', 'interrupt', 'volume', 'receipt', 'app', 'daemon']) {
+        const f = resetFixture();
+        delete f.snapshot.containers.database;
+        f.managed.record.credentials = { admin: 'secret-canary' };
+        f.ops.confirm = async (kind, scope) => {
+            assert.equal(kind, 'reset');
+            assert.match(JSON.stringify(scope), /users.*tokens.*sessions/);
+            assert.doesNotMatch(JSON.stringify(scope), /secret-canary/);
+            if (change === 'cancel' || change === 'interrupt') throw new Error(change);
+            if (change === 'volume') f.snapshot.volumes.db_data = 'replacement';
+            if (change === 'receipt') f.managed.migrationIntent.read = () => undefined;
+            if (change === 'app') f.snapshot.containers.doshka_web_api = { state: 'running' };
+            if (change === 'daemon') f.ops.assertTarget = () => { throw new Error('target changed'); };
+        };
+        await assert.rejects(f.run(), /cancel|interrupt|changed/);
+        assert.ok(f.calls.every((call) => call === 'target'));
+    }
+});
+
+test('reset rejects incomplete installations, application activity, schema drift and invalid logins', async () => {
+    for (const [change, reason] of [
+        [(f) => { delete f.snapshot.volumes.pgadmin_data; }, /incomplete/],
+        [(f) => { f.snapshot.volumes.db_data = 'replacement'; }, /volume is missing/],
+        [(f) => { f.snapshot.containers.doshka_web_client = { state: 'running' }; }, /docker:stop/],
+        [(f) => { f.catalog.state = 'grants-pending'; }, /docker:setup/],
+        [(f) => { f.catalog.cluster = 'different'; }, /identity/],
+        [(f) => { f.catalog.state = 'unknown'; }, /privileges/],
+        [(f) => { f.catalog.initialObjectsOnly = false; }, /reset scope/],
+        [(f) => { f.catalog.history = [...history, { name: 'Unexpected' }]; }, /migration:run/],
+        [(f) => { f.ops.auth = () => { throw new Error('invalid login'); }; }, /invalid login/],
+    ]) {
+        const f = resetFixture();
+        change(f);
+        await assert.rejects(f.run(), reason);
+        assert.ok(!f.calls.some((call) => ['truncate', 'migration', 'grants', 'apps', 'stop'].includes(call)));
+    }
+});
+
+test('reset distinguishes uncertain execution from failed verification after commit', async () => {
+    const uncertain = resetFixture();
+    uncertain.ops.reset = () => { throw new Error('secret-canary'); };
+    await assert.rejects(uncertain.run(), (error) => {
+        assert.doesNotMatch(error.message, /secret-canary/);
+        return /may have committed/.test(error.message);
+    });
+    const committed = resetFixture();
+    committed.ops.schema = () => ({ ...committed.catalog, started: 'changed' });
+    await assert.rejects(committed.run(), /committed but verification failed/);
+    assert.equal(committed.calls.filter((call) => call === 'truncate').length, 1);
+});
+
+test('reset sends a bounded, locked transaction to the pinned container using the protected admin connection', (t) => {
+    const { adapter, readCalls } = dockerFixture(t);
+    const f = resetFixture();
+    f.snapshot.containers.database.id = 'fixture-db';
+    adapter.reset(f.snapshot, f.catalog);
+    const [args] = readCalls();
+    assert.deepEqual(args.slice(2, 5), ['exec', '-i', 'fixture-db']);
+    assert.equal(args[args.indexOf('-U') + 1], 'fixture_admin');
+    assert.ok(args.includes('approved_state=' + JSON.stringify(f.catalog)));
+    assert.doesNotMatch(JSON.stringify(args), /synthetic-secret/);
+    const sql = args[args.indexOf('local-provision') + 1];
+    assert.match(sql, /BEGIN;.*lock_timeout.*statement_timeout.*pg_try_advisory_xact_lock.*LOCK TABLE.*ACCESS EXCLUSIVE.*pg_control_system.*approved_state.*pg_trigger.*TRUNCATE TABLE.*IF EXISTS.*RAISE EXCEPTION.*COMMIT;.*reset-complete/s);
+    assert.deepEqual(sql.match(/TRUNCATE TABLE [^;]+;/g),
+        ['TRUNCATE TABLE ONLY public."user", ONLY public.user_token, ONLY public.auth_session RESTRICT;']);
+    assert.doesNotMatch(sql, /CASCADE|DROP |DELETE FROM|RESTART IDENTITY/i);
+});
+
+test('interactive reset accepts only the exact scoped phrase and rejects EOF and interruption', () => {
+    const { spawnSync } = require('node:child_process');
+    const scope = { database: 'doshka_local', cluster: '123456' };
+    const hash = require('node:crypto').createHash('sha256').update(JSON.stringify(scope)).digest('hex').slice(0, 16);
+    const script = `
+        Object.defineProperty(process.stdin, 'isTTY', { value: true });
+        Object.defineProperty(process.stderr, 'isTTY', { value: true });
+        const { schemaOperations } = require('./infrastructure/local-initial-schema.cjs');
+        const ops = schemaOperations({ root: process.cwd(), env: {} }, { settings: {}, record: {} });
+        ops.confirm('reset', ${JSON.stringify(scope)}).then(() => console.log('accepted'), (error) => {
+            console.error(error.message);
+            process.exitCode = 1;
+        });
+    `;
+    for (const input of ['yes\n', 'reset 0000000000000000\n', '', '\x03', `reset ${hash}\n`]) {
+        const result = spawnSync(process.execPath, ['-e', script], {
+            cwd: root, env: {}, input, timeout: 5000, encoding: 'utf8',
+        });
+        assert.ok(result.stderr.includes(`Type "reset ${hash}"`));
+        if (input === `reset ${hash}\n`) {
+            assert.equal(result.status, 0, result.stderr);
+            assert.equal(result.stdout.trim(), 'accepted');
+        } else {
+            assert.equal(result.status, 1, result.stderr);
+            assert.match(result.stderr, /Local reset cancelled/);
+        }
+    }
 });

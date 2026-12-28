@@ -40,6 +40,7 @@ Inspect [root](package.json), [Backend](webApi/package.json) and [Frontend](webC
 | `npm run docker:dev` | Starts the Local stack against a prepared database without applying migrations |
 | `npm run docker:migration:run` | Builds and runs the dedicated Local Migration service. Execution needs separate approval |
 | `npm run docker:stop` | Removes the Local stack containers and network while preserving named volumes |
+| `npm run docker:reset` | Permanently clears users, tokens and sessions on verified Managed Local. Requires stopped applications, separate destructive-operation authorization and interactive confirmation |
 | `npm run docker:maintenance:remove-volumes` | Destructive volume removal with interactive confirmation. Execution needs separate approval |
 
 `npm run test:config -w webClient` compiles and runs focused Frontend configuration tests with the Node test runner. No root `api:test` alias or unified verification script is currently defined. Check actual CI jobs before reporting coverage.

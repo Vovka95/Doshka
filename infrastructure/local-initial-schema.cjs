@@ -21,10 +21,17 @@ async function confirm(operation, scope) {
     const phrase = `${operation} ${createHash('sha256').update(JSON.stringify(scope)).digest('hex').slice(0, 16)}`;
     console.error(`Review the exact Local ${operation} scope:\n${JSON.stringify(scope, null, 2)}`);
     const terminal = createInterface({ input: process.stdin, output: process.stderr });
+    const controller = new AbortController();
+    terminal.once('close', () => controller.abort());
+    terminal.once('SIGINT', () => controller.abort());
     try {
-        if (await terminal.question(`Type "${phrase}" to approve: `) !== phrase) {
+        const answer = await terminal.question(`Type "${phrase}" to approve: `, { signal: controller.signal });
+        if (answer !== phrase) {
             throw new Error(`Local ${operation} cancelled.`);
         }
+    } catch (error) {
+        if (controller.signal.aborted) throw new Error(`Local ${operation} cancelled.`);
+        throw error;
     } finally {
         terminal.close();
     }
@@ -266,6 +273,22 @@ function schemaOperations(options, managed) {
                 throw new Error('The Migration service result was unexpected. Inspect Local history before retrying.');
             }
         },
+        reset(snapshot, state) {
+            const sql = [
+                "BEGIN; SET LOCAL lock_timeout = '5s'; SET LOCAL statement_timeout = '15s';",
+                "SET LOCAL search_path = pg_catalog;",
+                "DO $$ BEGIN IF NOT pg_try_advisory_xact_lock(1146049352, 1) THEN RAISE EXCEPTION 'Local schema operation already running'; END IF; END $$;",
+                'LOCK TABLE ONLY public.migrations IN SHARE MODE;',
+                'LOCK TABLE ONLY public."user", ONLY public.user_token, ONLY public.auth_session IN ACCESS EXCLUSIVE MODE;',
+                stateSql,
+                readFileSync(join(root, 'infrastructure/postgres/local-reset.sql'), 'utf8'),
+                'COMMIT;',
+                '\\echo reset-complete',
+            ].join('\n');
+            const result = ops.psql(snapshot, settings.DATABASE_USERNAME, record.credentials.admin, sql,
+                '', { approved_state: JSON.stringify(state) }, 30000);
+            if (result !== 'reset-complete') throw new Error('Missing Local reset acknowledgement.');
+        },
         grant(snapshot, state) {
             console.log('Applying the approved Runtime table grants.');
             const sql = [
@@ -327,6 +350,7 @@ async function manageSchema(options, action) {
     const target = options.readTarget();
     return withProvisioningRecord({ ...options, daemon: target.daemon }, async (managed) => {
         const ops = schemaOperations({ ...options, target }, managed);
+        if (action === 'reset') return resetLocal(ops, managed, options.root);
         if (action === 'dev' || action === 'stop') {
             return managedDaily(action, ops, managed, options.root);
         }
@@ -381,6 +405,63 @@ async function manageSchema(options, action) {
     });
 }
 
+async function resetLocal(ops, managed, root) {
+    const snapshot = ops.resources();
+    const cluster = checkedPin(managed, snapshot);
+    const receipt = checkedIntent(managed, cluster);
+    if (!receipt || !snapshot.volumes.pgadmin_data) {
+        throw new Error('Managed Local setup is incomplete. Verify the installation and preserve its volumes.');
+    }
+    if (appsRunning(snapshot)) throw new Error('Run npm run docker:stop before resetting Local data.');
+
+    function verifyTarget(expected) {
+        ops.assertTarget();
+        if (!same(ops.resources(), expected) || checkedPin(managed, expected) !== cluster
+            || !same(checkedIntent(managed, cluster), receipt)) {
+            throw new Error('Managed Local resources or checkpoints changed. Verify the installation before retrying.');
+        }
+    }
+
+    verifyTarget(snapshot);
+    await ops.confirm('reset', {
+        ...ops.target, project: managed.record.project, installation: managed.record.id,
+        database: managed.record.database, cluster, volume: snapshot.volumes.db_data,
+        permanentlyDelete: ['All users and registrations', 'All authentication and verification tokens', 'All sessions'],
+        preserve: ['Schema, migration history and grants', 'Configuration and credentials', 'Images and volumes', 'pgAdmin and Mailpit'],
+    });
+    verifyTarget(snapshot);
+    const state = await ops.startVerifiedDatabase(snapshot, cluster);
+    const running = ops.resources();
+    if (appsRunning(running) || !same(snapshot.volumes, running.volumes)
+        || running.containers.database?.state !== 'running') {
+        throw new Error('Local services or volumes changed. Stop the stack and verify the target before retrying.');
+    }
+    requireSchema(state, cluster);
+    if (state.state !== 'ready' || !expectedInitialHistory(state)) {
+        throw new Error('Finish the reviewed Managed Local setup with npm run docker:setup before resetting.');
+    }
+    verifyCheckoutHistory(root, state);
+    if (!state.initialObjectsOnly || state.history.length !== 1) {
+        throw new Error('The Local schema exceeds the reviewed reset scope. Review table coverage before resetting.');
+    }
+    await ops.auth(running);
+    verifyTarget(running);
+    try {
+        await ops.reset(running, state);
+    } catch {
+        throw new Error('Local reset could not be confirmed. Check locks, schema and application data before retrying. The transaction may have committed.');
+    }
+    try {
+        verifyTarget(running);
+        if (!same(ops.schema(running), state)) throw new Error('Local schema changed.');
+        await ops.auth(running);
+    } catch {
+        throw new Error('Local reset committed but verification failed. Inspect the installation, migration history and role access before startup.');
+    }
+    console.log('Managed Local application data cleared. Migration history and role access verified. Run npm run docker:dev.');
+    return 0;
+}
+
 async function managedDaily(action, ops, managed, root) {
     const snapshot = ops.resources();
     if (action === 'stop') {
@@ -408,4 +489,4 @@ async function managedDaily(action, ops, managed, root) {
     return 0;
 }
 
-module.exports = { manageSchema, managedDaily, prepareSchema, reviewedBatch, schemaOperations };
+module.exports = { manageSchema, resetLocal, managedDaily, prepareSchema, reviewedBatch, schemaOperations };

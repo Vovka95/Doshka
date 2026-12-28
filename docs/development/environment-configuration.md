@@ -105,9 +105,25 @@ If you already have a pgAdmin volume, update the saved registration in place. Ch
 2. On the **Connection** tab, set **Host name/address** to `database`, **Port** to `5432`, **Maintenance database** to `doshka_local`, and **Username** to your Local PostgreSQL administrator role. On the **Parameters** tab, keep **SSL mode** set to `Disable` for this private Local service network.
 3. Save the registration. If pgAdmin has a password saved for the previous username, select **Clear Saved Password** for this registration. Select **Connect Server**, enter the administrator password at the prompt, and leave **Save Password** unchecked. [pgAdmin connection instructions](https://www.pgadmin.org/docs/pgadmin4/latest/connect_to_server.html) · [Server dialog fields](https://www.pgadmin.org/docs/pgadmin4/latest/server_dialog.html)
 
+### Reset Managed Local application data
+
+**This permanently deletes all users, registrations, tokens and sessions in the verified Managed Local database.** Save any data you need first. Use this command only on a completed Managed Local installation with current migrations and valid role grants. Manual Local, Test and Production targets are unsupported.
+
+1. Stop the application with `npm run docker:stop` if it is running. Close other database writers and finish any maintenance.
+2. Run `npm run docker:reset` from the repository root in an interactive terminal. Review the Docker context, installation, database, cluster, volume and deletion scope. Type the exact displayed phrase to approve. Any other answer cancels before service startup or data changes. There is no unattended mode.
+3. After confirmation the command starts PostgreSQL if necessary and checks schema history and access. It clears `public."user"`, `public.user_token` and `public.auth_session` in one transaction, checks that they are empty before commit and verifies history and logins afterward. PostgreSQL stays running.
+4. Run `npm run docker:dev` and register again. You can reuse a previous email address. Mailpit retains old messages, so open the newest verification email. Previous tokens no longer work.
+
+Reset preserves installation checkpoints, configuration, credentials, schema, migration history, grants, images, volumes and pgAdmin settings. Each reset requires fresh confirmation. Cancellation leaves the state at invocation unchanged. A failure after approval can leave PostgreSQL running.
+
+- For pending migrations, follow [the reviewed migration procedure](#apply-a-reviewed-migration) separately. For incomplete setup, review [Managed Local setup](#managed-local-setup-contract). Reset never provisions roles, applies migrations or repairs drift.
+- The reset scope currently covers only `InitSchema1772654285985`. Review and update the table list, schema checks and tests when adding migrations. An unreviewed schema blocks deletion.
+- If identity or privileges differ, preserve the volumes and follow [operator recovery](database-role-provisioning.md#recover-from-a-failed-transition). Never remove installation metadata to bypass a check.
+- A transaction error before commit rolls back deletion. If confirmation of commit is lost, inspect application data and locks before retrying. If post-commit verification fails, deletion has committed. Verify the target, history and role access before restarting.
+
 ### Remove Local volumes
 
-The old `docker:reset` and `docker:stop:volumes` scripts have been removed. Managed installations reject volume removal through the runner. Preserve the volumes and follow [operator recovery](database-role-provisioning.md#recover-from-a-failed-transition). For manual installations, use `npm run docker:maintenance:remove-volumes` only with separate destructive-operation authorization. Verify the context, project, volume ownership and impact. Back up the data you need and verify that you can restore it before proceeding. The command requires an interactive terminal and asks you to type both project volume names in an exact confirmation phrase. It takes the stack down and deletes its PostgreSQL and pgAdmin volumes.
+`docker:reset` only clears Managed Local application data. The former `docker:stop:volumes` command remains unavailable. Managed installations reject volume removal through the runner. Preserve the volumes and follow [operator recovery](database-role-provisioning.md#recover-from-a-failed-transition). For manual installations, use `npm run docker:maintenance:remove-volumes` only with separate destructive-operation authorization. Verify the context, project, volume ownership and impact. Back up the data you need and verify that you can restore it before proceeding. The command requires an interactive terminal and asks you to type both project volume names in an exact confirmation phrase. It takes the stack down and deletes its PostgreSQL and pgAdmin volumes.
 
 For recovery, restore the approved backups to the intended Local project and check schema compatibility and role grants. For recreation, use the [fresh database provisioning procedure](database-role-provisioning.md), including separately authorized provisioning and migration, and reconfigure pgAdmin as needed. Start the prepared stack explicitly after either procedure.
 
