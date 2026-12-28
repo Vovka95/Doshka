@@ -2,11 +2,13 @@ import copy
 import json
 import os
 import pty
+import socket
 import termios
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from urllib.error import HTTPError, URLError
 
 import local_approval_relay as gate
 
@@ -72,6 +74,67 @@ def api_fixture(path):
         "actions/runs/123/attempts/1": RUN,
         "actions/runs/123/approvals": [REVIEW],
     }[path])
+
+
+class EvidenceTest(unittest.TestCase):
+    def setUp(self):
+        opener = patch.object(gate, "build_opener")
+        self.open = opener.start().return_value.open
+        self.addCleanup(opener.stop)
+        self.response = self.open.return_value.__enter__.return_value
+        self.response.status = 200
+        self.response.headers = {"Set-Cookie": "private"}
+
+    def denial(self, path, expected):
+        with self.assertRaises(gate.Denied) as caught:
+            gate.github_json(path)
+        self.assertEqual(str(caught.exception), f"GitHub approval evidence could not be verified ({expected}).")
+
+    def test_http_error_exposes_only_selected_numeric_metadata(self):
+        headers = {"X-RateLimit-Limit": "60", "X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1800000000",
+                   "Retry-After": "30", "Authorization": "Bearer private", "Set-Cookie": "private",
+                   "Location": "https://private.invalid", "X-Other": "123"}
+        self.open.side_effect = HTTPError("https://private.invalid", 429, "private", headers, None)
+        self.denial("actions/runs/123/approvals", "approvals, HTTP error, status=429, X-RateLimit-Limit=60, "
+                    "X-RateLimit-Remaining=0, X-RateLimit-Reset=1800000000, Retry-After=30")
+        self.open.assert_called_once()
+        self.assertEqual(self.open.call_args.kwargs, {"timeout": 8})
+
+    def test_unknown_path_and_malformed_metadata_are_suppressed(self):
+        headers = {"X-RateLimit-Limit": "12345678901", "X-RateLimit-Remaining": "1\nprivate",
+                   "Retry-After": "private", "X-RateLimit-Reset": "-1"}
+        self.open.side_effect = HTTPError("https://private.invalid", 403, "private", headers, None)
+        self.denial("actions/runs/123/approvals?token=private", "unknown, HTTP error, status=403")
+
+    def test_transport_and_timeout_failures(self):
+        for error, category in [(URLError("private"), "transport error"), (ConnectionResetError("private"), "transport error"),
+                                (TimeoutError("private"), "timeout"), (URLError(socket.timeout("private")), "timeout")]:
+            with self.subTest(category=category):
+                self.open.side_effect = error
+                self.denial(f"environments/{gate.ENVIRONMENT}", f"environment, {category}")
+        self.open.side_effect = None
+        self.response.read.side_effect = socket.timeout("private")
+        self.denial(f"environments/{gate.ENVIRONMENT}/deployment-branch-policies", "branch-policies, timeout, status=200")
+
+    def test_invalid_json_and_duplicate_keys_never_expose_body(self):
+        for body in (b"private", b"\xffprivate", b'{"private":1,"private":2}'):
+            self.response.read.return_value = body
+            self.denial("actions/runs/123/attempts/1", "run-attempt, JSON decoding failure, status=200")
+
+    def test_response_guards_and_success(self):
+        path = "actions/runs/123/approvals"
+        self.response.status = 302
+        self.denial(path, "approvals, HTTP error, status=302")
+        self.assertIsNone(gate.NoRedirect().redirect_request(None, None, 302, "", {}, "https://private.invalid"))
+        self.response.status = 200
+        self.response.read.return_value = b" " * (256 * 1024 + 1)
+        self.denial(path, "approvals, incomplete response, status=200")
+        self.response.read.assert_called_once_with(256 * 1024 + 1)
+        self.response.read.return_value = b"[]"
+        self.response.headers["Link"] = "https://private.invalid"
+        self.denial(path, "approvals, incomplete response, status=200")
+        del self.response.headers["Link"]
+        self.assertEqual(gate.github_json(path), [])
 
 
 class DispatchTest(unittest.TestCase):

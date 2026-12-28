@@ -29,11 +29,29 @@ WITH roles AS (
         AND NOT EXISTS (SELECT FROM pg_extension WHERE extname NOT IN ('plpgsql', 'uuid-ossp'))
         AND EXISTS (SELECT FROM app_schema WHERE pg_get_userbyid(nspowner) = 'pg_database_owner')
         AS matches
+), expected_template_acl AS (
+    -- PostgreSQL 16 initdb revokes CREATE and TEMPORARY from PUBLIC on both templates.
+    SELECT t.datname, p.grantee, session_user::regrole::oid AS grantor, p.privilege_type, false AS is_grantable
+    FROM (VALUES ('template0'), ('template1')) t(datname)
+    CROSS JOIN (VALUES
+        (0::oid, 'CONNECT'),
+        (session_user::regrole::oid, 'CONNECT'),
+        (session_user::regrole::oid, 'CREATE'),
+        (session_user::regrole::oid, 'TEMPORARY')
+    ) p(grantee, privilege_type)
+), actual_template_acl AS (
+    SELECT d.datname::text, a.grantee, a.grantor, a.privilege_type, a.is_grantable
+    FROM pg_database d CROSS JOIN LATERAL aclexplode(d.datacl) a
+    WHERE d.datname IN ('template0', 'template1') AND d.datistemplate AND d.datdba = session_user::regrole::oid
 ), fresh AS (
     SELECT NOT EXISTS (SELECT FROM roles)
         AND NOT EXISTS (SELECT FROM pg_extension WHERE extname = 'uuid-ossp')
         AND NOT EXISTS (SELECT FROM pg_proc WHERE pronamespace = 'public'::regnamespace)
-        AND NOT EXISTS (SELECT FROM pg_database WHERE datacl IS NOT NULL)
+        AND NOT EXISTS (
+            SELECT FROM pg_database WHERE datname NOT IN ('template0', 'template1') AND datacl IS NOT NULL
+        )
+        AND NOT EXISTS (SELECT * FROM expected_template_acl EXCEPT ALL SELECT * FROM actual_template_acl)
+        AND NOT EXISTS (SELECT * FROM actual_template_acl EXCEPT ALL SELECT * FROM expected_template_acl)
         AND EXISTS (
             SELECT FROM app_schema
             WHERE nspacl = ARRAY['pg_database_owner=UC/pg_database_owner', '=U/pg_database_owner']::aclitem[]

@@ -16,6 +16,8 @@ import subprocess
 import tarfile
 import tempfile
 import time
+from contextlib import contextmanager
+from enum import Enum
 from pathlib import Path
 from urllib.error import URLError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
@@ -34,10 +36,91 @@ SOURCE = Path("webApi/src/migrations/1772654285985-InitSchema.ts")
 MIGRATION_DIR = "/app/webApi/dist/migrations"
 COMPILED = "1772654285985-InitSchema.js"
 TRUSTED_SQL = Path(__file__).resolve().with_name("sql")
+# Compose run has no --no-build. Remove inherited build targets even if a local image disappears.
+PROBE_OVERRIDE = """services:
+  migration:
+    build: !reset null
+    image: postgres:16
+    network_mode: none
+  doshka_web_api:
+    build: !reset null
+    image: postgres:16
+    network_mode: none
+"""
+# Compose interpolates managed labels before merging overrides. Mirror only
+# the approved initial migration service for the unlabeled manual project.
+MANUAL_RUN_OVERRIDE = """services:
+  migration:
+    build: !reset null
+    image: ${DOSHKA_LOCAL_MIGRATION_IMAGE:?required}
+    environment:
+      DOSHKA_LOCAL_MIGRATION_SCOPE: ${DOSHKA_LOCAL_MIGRATION_SCOPE:?required}
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        MIGRATION_DATABASE_URL="$$(cat /run/secrets/migration_database_url)"
+        export MIGRATION_DATABASE_URL
+        exec node dist/infrastructure/config/migration-cli.js --approved-local-batch
+"""
 SECRET_FILES = {"database": "local_database_admin", "pgadmin": "local_pgadmin_password",
                 "doshka_web_api": "local_runtime_config"}
 KEYS = {"admin", "migration", "runtime", "pgadmin", "accessSigning", "refreshSigning"}
 LABEL = "com.doshka.local.installation"
+SETUP_TERMINAL_LIMIT = 4096
+# Exact messages reviewed at candidate a26fc255b59f122f6118ae75731e38b4d80d3e70.
+SETUP_STDOUT_MESSAGES = {
+    b"Starting managed Local PostgreSQL only.": "PostgreSQL startup",
+    b"Preparing restricted PostgreSQL roles, extension, and grants.": "PostgreSQL provisioning",
+    b"Starting managed Local pgAdmin without replacing saved registrations.": "pgAdmin startup",
+    b"PostgreSQL prerequisites and pgAdmin prepared. Initial schema preparation is still required.":
+        "provisioning completed",
+}
+SETUP_TERMINAL_ERRORS = {
+    b"Local resources changed after confirmation. Review the new state and rerun setup.":
+        "resources changed after confirmation",
+    b"Local PostgreSQL changed after confirmation. Review the new state and rerun setup.":
+        "PostgreSQL changed after confirmation",
+    b"Local PostgreSQL prerequisites could not be verified.": "PostgreSQL prerequisite verification failed",
+    b"Managed pgAdmin did not become ready. Preserve its volume and inspect the Local service diagnostics.":
+        "pgAdmin readiness failed",
+}
+
+
+class Stage(Enum):
+    RUNNER = "runner checks"
+    SOURCE = "migration source verification"
+    FIXTURE = "fixture verification"
+    SETUP = "setup startup"
+    PROVISION = "provision approval"
+    MIGRATE = "migration approval"
+    ARTIFACT = "migration artifact inspection"
+    GRANT = "runtime grant approval"
+    FINISH = "setup completion"
+    DATABASE = "database verification"
+    REGISTRATION = "pgAdmin registration"
+    BINDINGS = "credential verification"
+    REPEAT = "repeated setup"
+    BUILD = "build context verification"
+    COLD = "cold startup"
+    WARM = "warm startup"
+    EVENTS = "warm image verification"
+    RETENTION = "retention verification"
+    CLEANUP = "cleanup"
+    SUMMARY = "summary writing"
+
+
+def failure_message(stage, error):
+    if isinstance(error, Denied):
+        return str(error)
+    # Never render a child exception, including its potentially dynamic subclass name.
+    categories = (OSError, subprocess.SubprocessError, ValueError, KeyError, IndexError, TypeError, AttributeError)
+    category = next((kind.__name__ for kind in categories if isinstance(error, kind)), "Exception")
+    return f"Local integration failed during {stage.value} ({category})."
+
+
+class ShutdownFailure(Denied):
+    pass
 
 
 class LoopbackOnly(HTTPRedirectHandler):
@@ -76,6 +159,40 @@ def terminal_read(fd, length, timeout):
         if error.errno == errno.EIO:  # Linux PTY EOF
             return b""
         raise
+
+
+def classify_setup_terminal(fd, deadline):
+    output = bytearray()
+    while len(output) <= SETUP_TERMINAL_LIMIT:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return ("terminal timeout",), False
+        try:
+            chunk = terminal_read(fd, SETUP_TERMINAL_LIMIT + 1 - len(output), remaining)
+        except Denied:
+            return ("terminal timeout",), False
+        except BlockingIOError:
+            continue
+        except OSError:
+            return ("terminal read failed",), False
+        if not chunk:
+            break
+        output.extend(chunk)
+    else:
+        return ("terminal output limit exceeded",), False
+
+    if not output:
+        return (), True
+    lines = bytes(output).split(b"\r\n")
+    if lines.pop():
+        return ("incomplete terminal output",), True
+    errors = []
+    for line in lines:
+        if line in SETUP_TERMINAL_ERRORS:
+            errors.append(SETUP_TERMINAL_ERRORS[line])
+        else:
+            return ("unrecognized terminal output",), True
+    return tuple(dict.fromkeys(errors)), True
 
 
 def compiled_digest(archive):
@@ -118,6 +235,7 @@ class Scenario:
         self.report = []
         self.approved_artifact = None
         self.deadline = time.monotonic() + 22 * 60
+        self.stage = Stage.RUNNER
         self.prompt_deadline = None
 
     def scan(self, data, allowed=()):
@@ -296,7 +414,24 @@ class Scenario:
         sql = (TRUSTED_SQL / "local-schema-state.sql").read_text()
         return json.loads(self.database(sql + "\n\\echo :schema_result"))
 
+    @contextmanager
+    def cleanup_after(self, cleanup):
+        """Always attempt cleanup. Only a standalone cleanup failure replaces the stage."""
+        completed = False
+        try:
+            yield
+            completed = True
+        finally:
+            try:
+                cleanup()
+            except Exception:
+                if completed:
+                    self.stage = Stage.CLEANUP
+                    raise
+
     def artifact(self):
+        previous = self.stage
+        self.stage = Stage.ARTIFACT
         image = self.images().get(MIGRATION_IMAGE)
         require(matches("sha256:" + DIGEST, image), "Initial Migration image is unavailable.")
         self.target()
@@ -306,16 +441,19 @@ class Scenario:
         container = self.docker("Create stopped Migration inspection container", "create", "--pull", "never",
                                 "--network", "none", "--read-only", "--entrypoint", "/ci-inspection-only", image)
         require(matches(r"[0-9a-f]{64}", container), "Migration inspection container identity is invalid.")
-        try:
+
+        def remove_container():
+            self.target()
+            self.docker("Remove stopped Migration inspection container", "rm", container)
+
+        with self.cleanup_after(remove_container):
             info = json.loads(self.docker("Inspect stopped Migration inspection container", "inspect", container))[0]
             require(info["Id"] == container and info["Image"] == image and info["State"]["Status"] == "created"
                     and not info["Mounts"], "Migration inspection container has unexpected state or mounts.")
             archive = self.docker("Read compiled Migration files as an archive",
                                   "cp", f"{container}:{MIGRATION_DIR}/.", "-", binary=True)
             checksum = compiled_digest(archive)
-        finally:
-            self.target()
-            self.docker("Remove stopped Migration inspection container", "rm", container)
+        self.stage = previous
         return image, [{"name": INITIAL, "sha256": checksum}]
 
     def observe(self, phase):
@@ -358,9 +496,20 @@ class Scenario:
                     os.execvpe("npm", ["npm", "run", "docker:setup", *args], self.env)
                 finally:
                     os._exit(127)
-            try:
+
+            def reap_setup():
+                if pid is not None:
+                    try:
+                        os.killpg(pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    os.waitpid(pid, 0)
+
+            with self.cleanup_after(lambda: os.close(fd)), self.cleanup_after(reap_setup):
                 os.set_blocking(fd, False)
                 for phase, wait in zip(phases, (270, 650, 90)):
+                    self.stage = {"provision": Stage.PROVISION, "migrate": Stage.MIGRATE,
+                                  "grant-runtime": Stage.GRANT}[phase]
                     require(select.select([fd], [], [], min(wait, max(0, self.deadline - time.monotonic())))[0],
                             "Local setup did not reach its expected approval phase.")
                     observations = []
@@ -390,27 +539,47 @@ class Scenario:
                         self.remaining(30)
                     finally:
                         self.prompt_deadline = None
-                require(terminal_read(fd, 1, min(120, max(0, self.deadline - time.monotonic()))) == b"",
-                        "Unexpected additional Local setup prompt or diagnostic.")
-                until = time.monotonic() + 3
-                waited, status = os.waitpid(pid, os.WNOHANG)
-                while not waited and time.monotonic() < until:
-                    time.sleep(0.05)
-                    waited, status = os.waitpid(pid, os.WNOHANG)
-                require(waited, "Local setup did not exit after closing its terminal.")
-                pid = None
-                require(os.waitstatus_to_exitcode(status) == 0, "Local setup failed after an approved phase.")
-                require(output.tell() <= 8 * 1024 * 1024, "Local setup diagnostic limit exceeded.")
-                output.seek(0)
-                self.scan(output.read())
-            finally:
-                if pid is not None:
+                self.stage = Stage.FINISH
+                until = min(self.deadline, time.monotonic() + 120)
+                categories, reached_eof = classify_setup_terminal(fd, until)
+                cleanup_signaled = False
+                if not reached_eof:
+                    # The terminal can still belong to a descendant after npm exits.
+                    # Signal the group while the unreaped child still reserves its PID.
                     try:
                         os.killpg(pid, signal.SIGKILL)
+                        cleanup_signaled = True
                     except ProcessLookupError:
                         pass
-                    os.waitpid(pid, 0)
-                os.close(fd)
+                exit_category = "exit status unavailable"
+                exit_ok = False
+                exit_deadline = min(self.deadline, time.monotonic() + 3)
+                while time.monotonic() < exit_deadline:
+                    waited, status = os.waitpid(pid, os.WNOHANG)
+                    if waited:
+                        pid = None
+                        code = os.waitstatus_to_exitcode(status)
+                        exit_ok = code == 0
+                        if cleanup_signaled and code == -signal.SIGKILL:
+                            exit_category = "SIGKILL after group cleanup request"
+                        elif code < 0:
+                            exit_category = "terminated by signal"
+                        else:
+                            exit_category = "exit zero" if exit_ok else "nonzero exit"
+                        break
+                    time.sleep(max(0, min(0.05, exit_deadline - time.monotonic())))
+                require(reached_eof and not categories and exit_ok,
+                        "Local setup failed after confirmation (" + ", ".join((*categories, exit_category)) + ").")
+                require(output.tell() <= 8 * 1024 * 1024, "Local setup diagnostic limit exceeded.")
+                output.seek(0)
+                stdout = output.read(8 * 1024 * 1024 + 1)
+                self.scan(stdout)
+                progress = dict.fromkeys(
+                    SETUP_STDOUT_MESSAGES[line] for line in stdout.split(b"\n")[:-1]
+                    if line in SETUP_STDOUT_MESSAGES
+                )
+                if progress:
+                    self.report.append("Local setup stdout diagnostics (" + ", ".join(progress) + ").")
 
     def settings(self):
         return dict(FRONTEND_PORT="5173", PORT="4000", DATABASE_PORT="5432", PGADMIN_PORT="5050",
@@ -447,6 +616,11 @@ class Scenario:
             with HTTP.open(request, timeout=3) as response:
                 return response.status == expected
         except URLError:
+            return False
+        except (ConnectionResetError, socket.timeout):
+            # RemoteDisconnected is a ConnectionResetError. Only readiness GETs can retry.
+            if request.get_method() != "GET":
+                raise
             return False
 
     def pgadmin(self):
@@ -505,7 +679,7 @@ print(json.dumps([[r['id'], r['name'], r['host'], r['port'], r['maintenance_db']
                                     "cat", "/run/secrets/" + SECRET_FILES[service], allowed=allowed[service])
                 require(value == expected_values[service], "Service credential delivery did not match its dedicated binding.")
             self.docker("Service log credential check", "logs", container["Id"])
-            self.docker("Container process argument credential check", "top", container["Id"], "-eo", "args")
+            self.docker("Container process argument credential check", "top", container["Id"], "-eo", "pid,args")
         files = [*self.compose(".managed", ".migration"), "--profile", "migration"]
         rendered = json.loads(self.docker("Rendered Compose credential check", *files, "config", "--format", "json",
                                           bindings=self.bindings()))
@@ -524,15 +698,12 @@ print(json.dumps([[r['id'], r['name'], r['host'], r['port'], r['maintenance_db']
             require("doshka_web_api" not in containers and "doshka_web_client" not in containers,
                     "Prerequisite setup started application containers.")
         # Use a cached data-service image to check the real Migration Compose mount without starting its executor.
-        override = self.home / "migration-probe.json"
+        override = self.home / "migration-probe.yml"
         if not override.exists():
-            private_write(override, json.dumps({"services": {
-                service: {"image": "postgres:16", "network_mode": "none"}
-                for service in ("migration", "doshka_web_api")
-            }}))
+            private_write(override, PROBE_OVERRIDE)
         actual = self.docker(
             "Isolated Migration secret delivery", *self.compose(".managed", ".migration"), "-f", str(override),
-            "run", "--rm", "--no-deps", "--no-build", "--pull", "never", "-T", "--entrypoint", "sh", "migration",
+            "run", "--rm", "--no-deps", "--pull", "never", "-T", "--entrypoint", "sh", "migration",
             "-ec", 'test "$(ls -1 /run/secrets)" = migration_database_url && cat /run/secrets/migration_database_url',
             bindings=self.bindings(), allowed=("migration",),
         )
@@ -540,7 +711,7 @@ print(json.dumps([[r['id'], r['name'], r['host'], r['port'], r['maintenance_db']
         if not apps:
             actual = self.docker(
                 "Isolated Runtime secret delivery", *self.compose(".managed", ".migration"), "-f", str(override),
-                "run", "--rm", "--no-deps", "--no-build", "--pull", "never", "-T", "--entrypoint", "sh",
+                "run", "--rm", "--no-deps", "--pull", "never", "-T", "--entrypoint", "sh",
                 "doshka_web_api", "-ec",
                 'test "$(ls -1 /run/secrets)" = local_runtime_config && cat /run/secrets/local_runtime_config',
                 bindings=self.bindings(), allowed=allowed["doshka_web_api"],
@@ -581,8 +752,10 @@ print(json.dumps([[r['id'], r['name'], r['host'], r['port'], r['maintenance_db']
         batch.update(initial=True, pending=[INITIAL])
         bindings = {**self.settings(), "MIGRATION_DATABASE_URL": self.db_url("migration"),
                     "DOSHKA_LOCAL_MIGRATION_IMAGE": scope["image"], "DOSHKA_LOCAL_MIGRATION_SCOPE": json.dumps(batch)}
-        applied = self.docker("Approved manual fixture migration", *self.compose(".migration", ".initial-migration"),
-                              "run", "--rm", "-T", "--no-deps", "--no-build", "--pull", "never", "migration",
+        override = self.home / "manual-run.yml"
+        private_write(override, MANUAL_RUN_OVERRIDE)
+        applied = self.docker("Approved manual fixture migration", *self.compose(".migration"),
+                              "-f", str(override), "run", "--rm", "-T", "--no-deps", "--pull", "never", "migration",
                               bindings=bindings, timeout=90)
         require("Migrations applied: 1" in applied, "Manual fixture did not apply exactly one migration.")
         require(self.scope["authorizations"].get("grant-runtime") is True, "Manual fixture grants were not authorized.")
@@ -640,17 +813,28 @@ print(json.dumps([[r['id'], r['name'], r['host'], r['port'], r['maintenance_db']
                         for row in events.splitlines()), "Warm startup pulled, built, or retagged an image.")
 
     def stop(self):
-        volumes, containers = self.owned()
+        try:
+            volumes, containers = self.owned()
+        except Exception:
+            raise ShutdownFailure("Local shutdown ownership verification failed.") from None
         if volumes or containers:
-            self.npm("stop", timeout=90)
-        after, stopped = self.owned()
-        require(after == volumes and not stopped, "Local shutdown changed volumes or left containers running.")
+            try:
+                self.npm("stop", timeout=90)
+            except Exception:
+                raise ShutdownFailure("Local shutdown stop command failed.") from None
+        try:
+            after, stopped = self.owned()
+            require(after == volumes and not stopped, "Local shutdown changed volumes or left containers running.")
+        except Exception:
+            raise ShutdownFailure("Local shutdown post-stop verification failed.") from None
 
     def run(self):
+        self.stage = Stage.FIXTURE
         self.daemon = self.target()["daemon"]
         self.fresh()
         self.verified_fresh = True
         require(not set((*APP_IMAGES, MIGRATION_IMAGE)) & self.images().keys(), "Fixture application images already exist.")
+        self.stage = Stage.SETUP
         mode = self.scope["mode"]
         if self.manual:
             self.manual_fixture()
@@ -662,25 +846,30 @@ print(json.dumps([[r['id'], r['name'], r['host'], r['port'], r['maintenance_db']
         else:
             self.setup_terminal(("provision", "migrate", "grant-runtime"))
 
+        self.stage = Stage.DATABASE
         ready = mode != "provisioning-only"
         cluster = self.database_checks(ready)
         require(not set(APP_IMAGES) & self.images().keys(), "Setup built the application images before docker:dev.")
         if self.manual:
             manual_files = [(self.root / name).read_bytes() for name in ("infrastructure/.env", "webApi/.env.backend")]
         if not self.manual:
+            self.stage = Stage.REGISTRATION
             registration = self.pgadmin()
             self.owned_volumes, _ = self.owned()
             require(set(self.owned_volumes) == set(VOLUMES), "Managed setup did not retain both volumes.")
             credentials = self.record()
+            self.stage = Stage.BINDINGS
             self.verify_bindings(False)
             self.report.append(
                 "Managed credential checks sampled service mounts, running-service diagnostics, Compose, "
                 "build inputs, and available image metadata. Transient Migration exposure and saved layers remain open."
             )
+            self.stage = Stage.REPEAT
             self.npm("setup", *(("--", "--provision-only") if not ready else ()))
             require(credentials == self.record() and self.database_checks(ready) == cluster
                     and self.pgadmin() == registration, "Repeated setup changed credentials, catalog, or registration.")
         if not self.manual:
+            self.stage = Stage.BUILD
             self.command("Build-context credential boundary", [
                 "node", "--test", "infrastructure/test/container-build-boundaries.test.cjs",
             ], timeout=120, bindings={
@@ -692,6 +881,7 @@ print(json.dumps([[r['id'], r['name'], r['host'], r['port'], r['maintenance_db']
             self.report.append("Provisioning verified. Application tables and migration history are absent.")
             return
 
+        self.stage = Stage.COLD
         migration = self.images().get(MIGRATION_IMAGE)
         self.app_start("Cold", signup=True)
         images = self.images()
@@ -700,11 +890,16 @@ print(json.dumps([[r['id'], r['name'], r['host'], r['port'], r['maintenance_db']
         registration = self.pgadmin()
         self.owned_volumes, _ = self.owned()
         require(set(self.owned_volumes) == set(VOLUMES), "The Local stack did not create both named volumes.")
+        self.stage = Stage.BINDINGS
         self.verify_bindings(True)
+        self.stage = Stage.CLEANUP
         self.stop()
+        self.stage = Stage.WARM
         warm_since = time.time_ns()
         self.app_start("Warm", signup=False)
+        self.stage = Stage.EVENTS
         self.verify_no_image_changes(warm_since)
+        self.stage = Stage.RETENTION
         after = self.images()
         require(all(after.get(name) == images.get(name) for name in (*APP_IMAGES, MIGRATION_IMAGE))
                 and self.database_checks(True) == cluster and self.pgadmin() == registration,
@@ -719,6 +914,8 @@ print(json.dumps([[r['id'], r['name'], r['host'], r['port'], r['maintenance_db']
 
 
 def main():
+    scenario = None
+    original_failure = None
     try:
         scope = github_gate("execution", os.environ)
         require(os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted" and os.environ.get("RUNNER_OS") == "Linux",
@@ -744,24 +941,30 @@ def main():
                 "node", "-e", "if (typeof require('node:util').parseEnv !== 'function') process.exit(1)",
             ])
             if scope["authorizations"]["migrate"]:
+                scenario.stage = Stage.SOURCE
                 require(hashlib.sha256((root / SOURCE).read_bytes()).hexdigest() == scope["migration_source_sha256"],
                         "Candidate migration source does not match the reviewed digest.")
             try:
                 scenario.run()
-            except Exception:
+            except Exception as error:
+                original_failure = failure_message(scenario.stage, error)
                 if scenario.verified_fresh:
+                    scenario.stage = Stage.CLEANUP
                     try:
                         scenario.deadline = time.monotonic() + 115
                         scenario.stop()
-                    except Exception:
-                        print("Safe shutdown could not be verified. Runner disposal will retire the fixture.")
+                    except ShutdownFailure as error:
+                        print(f"{error} Runner disposal will retire the fixture.")
                 raise
+            scenario.stage = Stage.CLEANUP
             scenario.deadline = time.monotonic() + 115
             scenario.stop()
+            scenario.stage = Stage.SUMMARY
             with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
                 summary.write("\n## Local integration results\n\n")
                 for line in scenario.report:
                     summary.write(f"- {line}\n")
-    except (Denied, OSError, subprocess.SubprocessError, ValueError, KeyError, IndexError, TypeError, AttributeError) as error:
-        print(str(error) if isinstance(error, Denied) else "Local integration failed during a runner or fixture check.")
+            scenario.stage = Stage.CLEANUP
+    except Exception as error:
+        print(original_failure or failure_message(scenario.stage if scenario else Stage.RUNNER, error))
         raise SystemExit(1) from None
