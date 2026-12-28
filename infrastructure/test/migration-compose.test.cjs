@@ -81,7 +81,11 @@ test('the managed batch overlay selects the exact image and keeps the credential
         [base, overlay, 'infrastructure/docker-compose.initial-migration.yml'],
         ['migration'],
         canary,
-        { DOSHKA_LOCAL_MIGRATION_IMAGE: image, DOSHKA_LOCAL_MIGRATION_SCOPE: scope },
+        {
+            DOSHKA_LOCAL_INSTALLATION_ID: '11111111-1111-4111-8111-111111111111',
+            DOSHKA_LOCAL_MIGRATION_IMAGE: image,
+            DOSHKA_LOCAL_MIGRATION_SCOPE: scope,
+        },
     );
     assert.equal(services.migration.image, image);
     assert.equal(services.migration.environment.DOSHKA_LOCAL_MIGRATION_SCOPE, scope);
