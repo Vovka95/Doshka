@@ -354,6 +354,14 @@ test('config-only setup dispatches only metadata checks and leaves managed start
     assert.equal(build.status, 0, build.stderr);
     const doctor = local.run('doctor', { doctor: {} });
     assert.equal(doctor.status, 0, doctor.stdout);
+    assert.match(doctor.stdout, /mailpit_data is absent/);
+    const conflict = local.run('doctor', { doctor: {
+        containers: 'mailpit|running|Up (healthy)',
+        ports: 'other|127.0.0.1:8025->8025/tcp',
+    } });
+    assert.equal(conflict.status, 1);
+    assert.match(conflict.stdout, /mailpit is running/);
+    assert.match(conflict.stdout, /Mailpit.*8025.*is published/);
     assert.match(doctor.stdout, /Managed configuration is present. Credential record and provisioning state are unverified/);
     assert.doesNotMatch(doctor.stdout, /webApi\/\.env\.backend is absent/);
 });
@@ -373,6 +381,8 @@ test('managed installations reject manual-only commands before Docker or browser
     for (const [command, args] of [['ps', ['ps']], ['logs', ['logs', '-f']], ['build:no-cache', ['build', '--no-cache']]]) {
         const result = local.run(command);
         assert.equal(result.status, 0, result.stderr);
-        assert.deepEqual(result.calls.at(-1), [...compose.slice(0, -2), ...args]);
+        const overlay = command === 'ps' || command === 'logs'
+            ? ['-f', 'infrastructure/docker-compose.managed.yml'] : [];
+        assert.deepEqual(result.calls.at(-1), [...compose.slice(0, -2), ...overlay, ...args]);
     }
 });

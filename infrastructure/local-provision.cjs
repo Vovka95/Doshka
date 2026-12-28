@@ -166,7 +166,7 @@ function dockerProvisioning({ root, project, env, target, readTarget, allowAppli
     delete endpointEnvironment.DOCKER_CONTEXT;
     const inventorySql = readFileSync(join(root, 'infrastructure/postgres/local-inventory.sql'), 'utf8');
     const grantSql = readFileSync(join(root, 'infrastructure/postgres/local-provision.sql'), 'utf8');
-    const volumes = ['db_data', 'pgadmin_data'];
+    const volumes = ['db_data', 'pgadmin_data', 'mailpit_data'];
     const networkName = project + '_default';
     const fail = (message) => new Error(message);
     function docker(args, message, { bindings = {}, input, timeout = 5000 } = {}) {
@@ -233,10 +233,10 @@ function dockerProvisioning({ root, project, env, target, readTarget, allowAppli
         const rows = metadata(['ps', '-a', '--no-trunc', '--format', fields]).split('\n').filter(Boolean);
         for (const [id, name, state, owner, service, installation] of rows.map((row) => row.split('|'))) {
             const app = ['doshka_web_api', 'doshka_web_client'].includes(service);
-            if (owner !== project && !['database', 'pgadmin', 'doshka_web_api', 'doshka_web_client']
+            if (owner !== project && !['database', 'pgadmin', 'mailpit', 'doshka_web_api', 'doshka_web_client']
                 .some((role) => name === `${project}-${role}-1`)) continue;
-            const volume = { database: 'db_data', pgadmin: 'pgadmin_data' }[service];
-            const mountPath = { database: '/var/lib/postgresql/data', pgadmin: '/var/lib/pgadmin' }[service];
+            const volume = { database: 'db_data', pgadmin: 'pgadmin_data', mailpit: 'mailpit_data' }[service];
+            const mountPath = { database: '/var/lib/postgresql/data', pgadmin: '/var/lib/pgadmin', mailpit: '/data' }[service];
             if (!(volume || (allowApplications && app)) || owner !== project || installation !== record.id || containers[service]
                 || !/^[0-9a-f]{64}$/.test(id) || name !== `${project}-${service}-1`
                 || !terminalStates.includes(state) || (volume && !volumeInfo[volume]) || !network) {
@@ -244,6 +244,7 @@ function dockerProvisioning({ root, project, env, target, readTarget, allowAppli
             }
             const image = metadata(['inspect', id, '--format', '{{.Config.Image}}']);
             const expectedImages = app ? [`${project}-${service}`, `${project}-${service}:latest`]
+                : service === 'mailpit' ? ['axllent/mailpit:v1.35.1']
                 : service === 'database' ? ['postgres:16'] : ['dpage/pgadmin4', 'dpage/pgadmin4:latest'];
             if (!expectedImages.includes(image)) throw fail(preflightFailure);
             const mounts = JSON.parse(metadata(['inspect', id, '--format', '{{json .Mounts}}']));
@@ -256,12 +257,16 @@ function dockerProvisioning({ root, project, env, target, readTarget, allowAppli
             const attached = networks[networkName];
             const [port, expectedPort] = {
                 database: ['5432/tcp', settings.DATABASE_PORT],
+                mailpit: ['8025/tcp', '8025'],
                 pgadmin: ['80/tcp', settings.PGADMIN_PORT],
                 doshka_web_api: ['4000/tcp', settings.PORT],
                 doshka_web_client: ['5173/tcp', settings.FRONTEND_PORT],
             }[service];
             const ports = JSON.parse(metadata(['inspect', id, '--format', '{{json .HostConfig.PortBindings}}']));
             const binding = ports?.[port];
+            if (service === 'mailpit' && (mounts.length !== 1 || Object.keys(ports ?? {}).length !== 1)) {
+                throw fail(preflightFailure);
+            }
             if (Object.keys(networks).some((name) => name !== networkName)
                 || (state === 'running' && (attached?.NetworkID !== network.split('|')[0] || !isIPv4(attached?.IPAddress ?? '')))
                 || binding?.length !== 1 || binding[0].HostIp !== '127.0.0.1' || binding[0].HostPort !== expectedPort) {

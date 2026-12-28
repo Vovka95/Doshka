@@ -49,6 +49,9 @@ export class EmailService {
             to,
             subject: 'Confirm your email',
             html,
+            ...(this.config.mode === 'mailpit' && {
+                text: `Confirm your email: ${confirmEmailUrl}`,
+            }),
         });
 
         if (error) {
@@ -76,6 +79,9 @@ export class EmailService {
             to,
             subject: 'Reset your Doshka password',
             html,
+            ...(this.config.mode === 'mailpit' && {
+                text: `Reset your Doshka password: ${resetPasswordUrl}`,
+            }),
         });
 
         if (error) {

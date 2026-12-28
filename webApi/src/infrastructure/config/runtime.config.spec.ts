@@ -309,3 +309,15 @@ test.each([
         ),
     ).toThrow('COOKIE_DOMAIN');
 });
+
+test('only managed Local capture selects Mailpit', () => {
+    const managed = { ...local, DOSHKA_MANAGED_RUNTIME: 'true' };
+    expect(runtimeConfig(managed).mail).toEqual({
+        mode: 'mailpit',
+        sender: local.EMAIL_FROM,
+    });
+    expect(runtimeConfig(local).mail.mode).toBe('capture');
+    expect(() => runtimeConfig({ ...managed, MAIL_MODE: 'mailpit' })).toThrow(
+        'MAIL_MODE',
+    );
+});

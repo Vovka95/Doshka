@@ -132,6 +132,12 @@ export function loadRuntimeInputs(
             'setting forbidden for this process',
         );
     }
+    if (file.DOSHKA_MANAGED_RUNTIME !== undefined) {
+        throw new ConfigurationError(
+            'APP_ENV',
+            'setting forbidden for this process',
+        );
+    }
     if (file.APP_ENV !== undefined && file.APP_ENV !== 'local') {
         throw new ConfigurationError(
             'APP_ENV',

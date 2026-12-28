@@ -200,7 +200,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 const args = process.argv.slice(2);
 fs.appendFileSync(path.join(__dirname, 'calls'), JSON.stringify(args) + '\\n');
-if (args[2] === 'image') console.log('${artifact.image}');
+if (['volume', 'network', 'ps'].includes(args[2])) process.exit(0);
+if (args[2] === 'image' && args[3] === 'ls') console.log('infrastructure-doshka_web_api:latest\\ninfrastructure-doshka_web_client:latest');
+else if (args[2] === 'compose' && args.at(-1) === 'pgadmin') process.exit(0);
+else if (args[2] === 'image') console.log('${artifact.image}');
+else if (args[2] === 'compose' && args.at(-1) === 'down') process.exit(0);
 else if (args[2] === 'run') console.log('Database system identifier: 999999');
 else if (args[2] === 'compose' && process.env.DOSHKA_LOCAL_MIGRATION_IMAGE === '${artifact.image}') console.log('Migrations applied: 1');
 else process.exitCode = 99;
@@ -251,4 +255,23 @@ test('stopped PostgreSQL is inspected without its startup entrypoint or credenti
     assert.ok(calls[1].includes('type=volume,source=infrastructure_db_data,target=/data,readonly,volume-nocopy'));
     assert.match(calls[1].at(-1), /PG_VERSION.*pg_controldata/);
     assert.doesNotMatch(JSON.stringify(calls), /synthetic-secret/);
+});
+
+test('managed shutdown includes Mailpit and preserves named volumes', (t) => {
+    const { adapter, readCalls } = dockerFixture(t);
+    adapter.stop();
+    assert.deepEqual(readCalls()[0].slice(-5), [
+        '-f', 'infrastructure/docker-compose.yml',
+        '-f', 'infrastructure/docker-compose.managed.yml', 'down',
+    ]);
+});
+
+test('failed Mailpit readiness prevents application startup', (t) => {
+    const { adapter, readCalls } = dockerFixture(t);
+    // The stub accepts pgAdmin startup but rejects the inbox readiness command.
+    assert.throws(() => adapter.startApps(adapter.resources(), {}), /Local Compose operation failed/);
+    const commands = readCalls().filter((args) => args[2] === 'compose');
+    assert.deepEqual(commands.map((args) => args.at(-1)), ['pgadmin', 'mailpit']);
+    assert.ok(commands[1].includes('infrastructure/docker-compose.managed.yml'));
+    assert.deepEqual(commands[1].slice(-6), ['--pull', 'missing', '--wait', '--wait-timeout', '60', 'mailpit']);
 });

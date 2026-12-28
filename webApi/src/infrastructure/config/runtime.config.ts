@@ -83,6 +83,8 @@ function mailSettings(input: EnvironmentInputs, environment: Environment) {
             );
         return Object.freeze({ mode: 'resend', sender, key } as const);
     }
+    if (environment === 'local' && input.DOSHKA_MANAGED_RUNTIME === 'true')
+        return Object.freeze({ mode: 'mailpit', sender } as const);
     return Object.freeze({
         mode: mode === 'fake' ? 'fake' : 'capture',
         sender,

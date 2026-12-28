@@ -219,3 +219,61 @@ test('unsupported transport mode fails closed even if it reaches module wiring',
     await expect(createModule(invalid)).rejects.toThrow('MAIL_MODE');
     expect(Resend).not.toHaveBeenCalled();
 });
+
+const mockSendMail = jest.fn();
+const mockCreateTransport = jest.fn<
+    { sendMail: typeof mockSendMail },
+    [unknown]
+>(() => ({ sendMail: mockSendMail }));
+jest.mock('nodemailer', () => ({
+    createTransport: (options: unknown) => mockCreateTransport(options),
+}));
+
+test('managed capture sends both alternatives only to Mailpit and sanitizes failures', async () => {
+    const app = await createModule({ mode: 'mailpit', frontend, sender });
+    try {
+        const service = app.get(EmailService);
+        expect(mockCreateTransport).toHaveBeenCalledWith(
+            expect.objectContaining({
+                host: 'mailpit',
+                port: 1025,
+                logger: false,
+                debug: false,
+            }),
+        );
+        mockSendMail.mockResolvedValue({ messageId: 'synthetic-id' });
+        for (const [route, method] of [
+            ['confirm-email', 'sendEmailConfirmation'],
+            ['reset-password', 'sendResetPasswordEmail'],
+        ] as const) {
+            const url = `${frontend}/auth/${route}?token=${encodeURIComponent(proof)}`;
+            expect(await service[method](recipient, proof, 'Test')).toEqual({
+                id: 'synthetic-id',
+            });
+            expect(mockSendMail).toHaveBeenLastCalledWith(
+                expect.objectContaining({
+                    from: `Doshka Team <${sender}>`,
+                    to: recipient,
+                    html: expect.stringContaining(
+                        url.replace('=', '&#x3D;'),
+                    ) as jest.AsymmetricMatcher,
+                    text: expect.stringContaining(
+                        url,
+                    ) as jest.AsymmetricMatcher,
+                }),
+            );
+        }
+        mockSendMail.mockRejectedValueOnce(new Error(proof));
+        expect(
+            await service.sendEmailConfirmation(recipient, proof, 'Test'),
+        ).toBeNull();
+        expect(errorSpy).toHaveBeenCalledWith(
+            'Failed to send confirmation email',
+            'Email capture failed',
+        );
+        expect(mockSendMail).toHaveBeenCalledTimes(3);
+        expect(Resend).not.toHaveBeenCalled();
+    } finally {
+        await app.close();
+    }
+});

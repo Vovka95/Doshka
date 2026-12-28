@@ -250,7 +250,7 @@ test('managed Compose isolates credentials and preserves resource definitions du
     ]));
     assert.deepEqual(grants, {
         database: ['local_database_admin'], doshka_web_api: ['local_runtime_config'],
-        doshka_web_client: [], pgadmin: ['local_pgadmin_password'],
+        doshka_web_client: [], pgadmin: ['local_pgadmin_password'], mailpit: [],
     });
     assert.equal(managed.services.database.environment.POSTGRES_PASSWORD, undefined);
     assert.equal(managed.services.database.environment.POSTGRES_HOST_AUTH_METHOD, 'scram-sha-256');
@@ -289,7 +289,17 @@ test('managed Compose isolates credentials and preserves resource definitions du
     });
     assert.equal(managed.networks.default.labels['com.doshka.local.installation'], env.DOSHKA_LOCAL_INSTALLATION_ID);
     assert.deepEqual(initial.networks, managed.networks);
-    assert.deepEqual(initial.volumes, managed.volumes);
+    const { mailpit_data: inbox, ...sharedVolumes } = managed.volumes;
+    assert.deepEqual(initial.volumes, sharedVolumes);
+    assert.equal(initial.services.mailpit, undefined);
+    assert.equal(inbox.labels['com.doshka.local.installation'], env.DOSHKA_LOCAL_INSTALLATION_ID);
+    const mailpit = managed.services.mailpit;
+    assert.equal(mailpit.image, 'axllent/mailpit:v1.35.1');
+    assert.equal(mailpit.labels['com.doshka.local.installation'], env.DOSHKA_LOCAL_INSTALLATION_ID);
+    assert.deepEqual(mailpit.environment, { MP_DATABASE: '/data/mailpit.db', MP_QUIET: 'true' });
+    assert.deepEqual(mailpit.volumes.map(({ source, target }) => [source, target]), [['mailpit_data', '/data']]);
+    assert.deepEqual(mailpit.ports.map(({ host_ip, published, target }) => [host_ip, published, target]),
+        [['127.0.0.1', '8025', 8025]]);
     for (const resource of [migration.networks.default, migration.volumes.db_data, migration.volumes.pgadmin_data]) {
         assert.equal(resource.labels?.['com.doshka.local.installation'], undefined);
     }

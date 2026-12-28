@@ -1,4 +1,16 @@
 services:
+    mailpit:
+        image: axllent/mailpit:v1.35.1
+        labels:
+            com.doshka.local.installation: ${DOSHKA_LOCAL_INSTALLATION_ID:?required}
+        environment:
+            MP_DATABASE: /data/mailpit.db
+            MP_QUIET: "true"
+        ports:
+            - "127.0.0.1:8025:8025"
+        volumes:
+            - mailpit_data:/data
+
     database:
         labels:
             com.doshka.local.installation: ${DOSHKA_LOCAL_INSTALLATION_ID:?required}
@@ -54,6 +66,9 @@ networks:
             com.doshka.local.installation: ${DOSHKA_LOCAL_INSTALLATION_ID:?required}
 
 volumes:
+    mailpit_data:
+        labels:
+            com.doshka.local.installation: ${DOSHKA_LOCAL_INSTALLATION_ID:?required}
     db_data:
         labels:
             com.doshka.local.installation: ${DOSHKA_LOCAL_INSTALLATION_ID:?required}

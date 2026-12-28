@@ -19,7 +19,7 @@ Doshka is a work-management application for individuals, freelancers and small t
 
 ## Local development
 
-The Local API writes authentication email to a private temporary mailbox. See [how to inspect captured email](docs/development/environment-configuration.md#inspect-local-authentication-email). API startup also requires an approved Local database and Runtime role. The frontend and focused configuration tests can run independently.
+Managed Local starts [Mailpit](http://localhost:8025) with `npm run docker:dev`. Its inbox survives `npm run docker:stop`. Manual Local installations use a private temporary mailbox. See [how to inspect captured email](docs/development/environment-configuration.md#inspect-local-authentication-email). API startup also requires an approved Local database and Runtime role. The frontend and focused configuration tests can run independently.
 
 ### Prerequisites
 
