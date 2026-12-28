@@ -83,7 +83,7 @@ Setup inspects the compiled manifest from the built image with networking disabl
 
 If a run stops before the initial migration is applied, use the original verified target and artifact and give fresh migration approval. If migration committed but Runtime grants are absent, setup verifies the committed history and asks only about the grants. An unknown history, incompatible artifact, or unexpected catalog state requires operator review. Setup never repairs it automatically.
 
-Use `npm run docker:dev` daily. Managed startup checks the retained PostgreSQL volume and cluster, current checkout migration history, schema, and effective Runtime privileges before starting the API and frontend. It never builds a Migration image, executes migrations, or changes privileges. Use `npm run docker:stop` for a shutdown that retains both named volumes. Later reviewed migrations use the separate `npm run docker:migration:run` command. Review any grants needed by later application objects separately.
+Use `npm run docker:dev` daily. Managed startup checks the retained PostgreSQL volume and cluster, current checkout migration history, schema, and effective Runtime privileges before starting the API and frontend. It never builds a Migration image, executes migrations, or changes privileges. `npm run docker:stop` preserves all three named volumes, including the captured emails in `mailpit_data`. Later reviewed migrations use the separate `npm run docker:migration:run` command. Review any grants needed by later application objects separately.
 
 ### Prepare managed PostgreSQL and pgAdmin
 
