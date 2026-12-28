@@ -5,10 +5,13 @@ import json
 import os
 import re
 import selectors
+import socket
 import subprocess
 import sys
 import time
+from http.client import HTTPException
 from pathlib import Path
+from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 REPOSITORY = "Vovka95/Doshka"
@@ -109,18 +112,48 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
+def evidence_failure(path, category, status, headers):
+    # Never interpolate request paths, exception text or arbitrary header values.
+    endpoints = {
+        f"environments/{ENVIRONMENT}": "environment",
+        f"environments/{ENVIRONMENT}/deployment-branch-policies": "branch-policies",
+        r"actions/runs/[0-9]+/attempts/1": "run-attempt",
+        r"actions/runs/[0-9]+/approvals": "approvals",
+    }
+    endpoint = next((label for pattern, label in endpoints.items() if matches(pattern, path)), "unknown")
+    details = [endpoint, category]
+    if isinstance(status, int) and 100 <= status <= 599:
+        details.append(f"status={int(status)}")
+    for name in ("X-RateLimit-Limit", "X-RateLimit-Remaining", "X-RateLimit-Reset", "Retry-After"):
+        value = headers.get(name) if headers else None
+        if matches(r"[0-9]{1,10}", value):
+            details.append(f"{name}={value}")
+    return Denied(f"GitHub approval evidence could not be verified ({', '.join(details)}).")
+
+
 def github_json(path):
     request = Request(f"https://api.github.com/repos/{REPOSITORY}/{path}", headers={
         "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28",
     })
+    status = headers = None
     try:
         with build_opener(ProxyHandler({}), NoRedirect()).open(request, timeout=8) as response:
+            status, headers = response.status, response.headers
+            if status != 200:
+                raise evidence_failure(path, "HTTP error", status, headers)
             body = response.read(256 * 1024 + 1)
-            if response.status != 200 or response.headers.get("Link") or len(body) > 256 * 1024:
-                raise Denied("GitHub approval evidence was incomplete.")
-            return json.loads(body, object_pairs_hook=unique_object)
-    except (OSError, ValueError):
-        raise Denied("GitHub approval evidence could not be verified.") from None
+    except HTTPError as error:
+        raise evidence_failure(path, "HTTP error", error.code, error.headers) from None
+    except (OSError, HTTPException, ValueError) as error:
+        reason = error.reason if isinstance(error, URLError) else error
+        category = "timeout" if isinstance(reason, (TimeoutError, socket.timeout)) else "transport error"
+        raise evidence_failure(path, category, status, headers) from None
+    if headers.get("Link") or len(body) > 256 * 1024:
+        raise evidence_failure(path, "incomplete response", status, headers)
+    try:
+        return json.loads(body, object_pairs_hook=unique_object)
+    except (Denied, ValueError, RecursionError):
+        raise evidence_failure(path, "JSON decoding failure", status, headers) from None
 
 
 def numeric_id(value):
