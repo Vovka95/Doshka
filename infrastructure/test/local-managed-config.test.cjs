@@ -304,3 +304,136 @@ test('managed Compose isolates credentials and preserves resource definitions du
         assert.equal(resource.labels?.['com.doshka.local.installation'], undefined);
     }
 });
+
+async function recoveryFixture(t, migrated = true) {
+    const local = fixture(t);
+    assert.equal((await local.run()).status, 0);
+    const file = local.record();
+    const { id } = JSON.parse(readFileSync(file));
+    const checkpoints = {
+        'provision-intent': id,
+        'cluster-id': '123456\n2026-01-01T00:00:00Z|local|db_data|infrastructure|' + id,
+    };
+    if (migrated) checkpoints['migration-intent'] = JSON.stringify({
+        installation: id, cluster: '123456', artifact: {
+            image: 'sha256:' + 'a'.repeat(64),
+            manifest: [{ name: 'InitSchema1772654285985', sha256: 'b'.repeat(64) }],
+        },
+    });
+    for (const [name, value] of Object.entries(checkpoints)) {
+        writeFileSync(file + '.' + name, value + '\n', { mode: 0o600 });
+    }
+    function run(body, interrupt = '') {
+        const script = `
+            const fs = require('node:fs');
+            const unlink = fs.unlinkSync;
+            const canonical = fs.realpathSync(process.argv[3]);
+            fs.unlinkSync = path => {
+                if (path === canonical + '.' + process.argv[4]) throw Error('interrupted');
+                unlink(path);
+            };
+            if (process.argv[4] === 'collision') {
+                require('node:crypto').randomUUID = () => '00000000-0000-4000-8000-000000000001';
+            }
+            const { withProvisioningRecord } = require(process.argv[1]);
+            const root = process.argv[2];
+            withProvisioningRecord({ root, envFile: root + '/infrastructure/.env',
+                daemon: 'synthetic-daemon', project: 'infrastructure' }, managed => {
+                const { recovery } = managed;
+                const file = process.argv[3];
+                ${body}
+            }).catch(error => { console.error(error.message); process.exitCode = 1; });
+        `;
+        return execFileSync(process.execPath, ['-e', script, modulePath, local.root, file, interrupt],
+            { env: { HOME: local.home }, encoding: 'utf8', stdio: 'pipe' });
+    }
+    return { ...local, file, checkpoints, run, archives: path.join(local.store, 'recovery') };
+}
+
+const archive = 'recovery.archive(recovery.snapshot());';
+const resume = 'recovery.resume(recovery.pending());';
+
+test('recovery archives only previous checkpoints, preserves credentials and keeps distinct archives', async (t) => {
+    for (const migrated of [false, true]) {
+        const f = await recoveryFixture(t, migrated);
+        const config = readFileSync(f.config);
+        const record = readFileSync(f.file);
+        const unrelated = path.join(f.store, 'other.json.cluster-id');
+        writeFileSync(unrelated, 'untouched');
+        f.run(archive);
+        const [name] = readdirSync(f.archives);
+        const saved = path.join(f.archives, name);
+        const bytes = readFileSync(saved, 'utf8');
+        assert.equal(statSync(f.archives).mode & 0o777, 0o700);
+        assert.equal(statSync(saved).mode & 0o777, 0o600);
+        assert.deepEqual(JSON.parse(bytes).checkpoints, f.checkpoints);
+        for (const value of Object.values(JSON.parse(record).credentials)) assert.ok(!bytes.includes(value));
+        for (const key of Object.keys(f.checkpoints)) assert.ok(!existsSync(f.file + '.' + key));
+        f.run(resume);
+        assert.throws(() => f.run('recovery.finish(recovery.pending());'), /replacement/);
+        f.run(`
+            managed.intent.write(managed.record.id);
+            managed.cluster.write('999\\n2026-02-01T00:00:00Z|local|db_data|infrastructure|' + managed.record.id);
+            recovery.finish(recovery.pending());
+        `);
+        f.run(archive);
+        assert.equal(readdirSync(f.archives).length, 2);
+        assert.equal(readFileSync(saved, 'utf8'), bytes);
+        assert.deepEqual(readFileSync(f.config), config);
+        assert.deepEqual(readFileSync(f.file), record);
+        assert.equal(readFileSync(unrelated, 'utf8'), 'untouched');
+    }
+});
+
+test('interrupted recovery resumes only the same protected archive at each checkpoint removal', async (t) => {
+    for (const key of ['provision-intent', 'migration-intent', 'cluster-id']) {
+        const f = await recoveryFixture(t);
+        assert.throws(() => f.run(archive, key), /interrupted/);
+        assert.throws(() => f.run(archive), /pending/);
+        f.run(resume);
+        assert.equal(readdirSync(f.archives).length, 1);
+        for (const name of Object.keys(f.checkpoints)) assert.ok(!existsSync(f.file + '.' + name));
+    }
+});
+
+test('recovery refuses unsafe archives, stale approval, concurrent setup and changed checkpoints', async (t) => {
+    const f = await recoveryFixture(t);
+    symlinkSync(f.home, f.archives);
+    assert.throws(() => f.run(archive), /Unsafe/);
+    unlinkSync(f.archives);
+    mkdirSync(f.archives, { mode: 0o755 });
+    chmodSync(f.archives, 0o755);
+    assert.throws(() => f.run(archive), /Unsafe/);
+    chmodSync(f.archives, 0o700);
+    assert.throws(() => f.run(`
+        const snapshot = recovery.snapshot();
+        fs.writeFileSync(file + '.cluster-id', 'changed');
+        recovery.archive(snapshot);
+    `), /checkpoint/);
+    writeFileSync(f.file + '.cluster-id', f.checkpoints['cluster-id'] + '\n');
+    assert.throws(() => f.run(archive, 'provision-intent'), /interrupted/);
+    writeFileSync(f.file + '.cluster-id', 'changed');
+    assert.throws(() => f.run(resume), /checkpoint/);
+    assert.ok(existsSync(f.file + '.provision-intent'));
+    const saved = path.join(f.archives, readdirSync(f.archives)[0]);
+    writeFileSync(saved, '{}');
+    assert.throws(() => f.run(resume), /archive/);
+    mkdirSync(path.join(f.store, 'setup.lock'));
+    assert.throws(() => f.run(resume), /locked/);
+});
+
+test('recovery never replaces a colliding archive or follows a checkpoint symlink', async (t) => {
+    const f = await recoveryFixture(t);
+    mkdirSync(f.archives, { mode: 0o700 });
+    const id = '00000000-0000-4000-8000-000000000001';
+    const saved = path.join(f.archives, id + '.json');
+    writeFileSync(saved, 'previous', { mode: 0o600 });
+    assert.throws(() => f.run(archive, 'collision'), /overwritten/);
+    assert.equal(readFileSync(saved, 'utf8'), 'previous');
+    assert.ok(!existsSync(f.file + '.recovery'));
+    unlinkSync(f.file + '.migration-intent');
+    symlinkSync(f.file, f.file + '.migration-intent');
+    assert.throws(() => f.run(archive), /Unsafe/);
+    assert.ok(existsSync(f.file + '.cluster-id'));
+    assert.deepEqual(readdirSync(f.archives), [id + '.json']);
+});
