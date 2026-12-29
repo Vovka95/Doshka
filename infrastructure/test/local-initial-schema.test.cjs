@@ -541,6 +541,11 @@ function recoveryFixture(retained = false) {
             snapshot.containers[service] = { state: createOnly ? 'created' : 'running', address: '172.20.0.2' };
         },
         withPgAdminVolume(bind) { calls.push('reserve'); bind(); },
+        deliverPgAdminFiles(container, admin) {
+            assert.equal(container, 'bound-pg');
+            assert.equal(admin, 'admin');
+            calls.push('deliver-pg');
+        },
         startPgAdmin(container) {
             assert.equal(container, 'bound-pg');
             calls.push('pgadmin');
@@ -561,7 +566,7 @@ test('recovery combines provisioning approval, then verifies migration, grants, 
         await f.setup();
         assert.deepEqual(f.calls.filter(call => call !== 'target'), [
             'recover', 'images', 'archive', 'volume', ...(retained ? [] : ['pg-volume']), 'bind', 'database',
-            'inventory', 'roles', 'inventory', 'auth', 'reserve', 'bind-pg', 'pgadmin', 'ready',
+            'inventory', 'roles', 'inventory', 'auth', 'reserve', 'bind-pg', 'deliver-pg', 'pgadmin', 'ready',
             'database-readiness', 'artifact', 'migrate', 'inventory', 'record', 'migration', 'grant-runtime', 'grants', 'runtime', 'finish',
         ]);
         if (retained) {
@@ -692,6 +697,46 @@ test('recovery checks pgAdmin after reservation and again before starting its ex
         assert.equal(f.calls.includes('bind-pg'), point === 'bind-pg');
         assert.ok(!f.calls.includes('pgadmin') && !f.calls.includes('finish'));
     }
+});
+
+test('pgAdmin delivery rejects failure, changed storage and substitution before or after exact-ID start', async () => {
+    for (const point of ['failure', 'storage', 'container', 'started', 'readiness']) {
+        const f = recoveryFixture(true);
+        f.ops.deliverPgAdminFiles = () => {
+            if (point === 'failure') throw Error('delivery failed');
+            if (point === 'storage') f.snapshot.volumes.pgadmin_data = 'foreign';
+            if (point === 'container') f.snapshot.containers.pgadmin.id = 'foreign';
+        };
+        if (point === 'started') {
+            f.ops.startPgAdmin = () => {
+                f.calls.push('pgadmin');
+                f.snapshot.containers.pgadmin = { id: 'foreign', state: 'running' };
+            };
+        }
+        if (point === 'readiness') f.ops.ready = () => { f.snapshot.containers.pgadmin.id = 'foreign'; };
+        await assert.rejects(f.setup(), /delivery failed|pgAdmin volume changed|changed during pgAdmin|container changed or stopped/);
+        assert.equal(f.calls.includes('pgadmin'), point === 'started' || point === 'readiness');
+        assert.ok(!f.calls.some(call => ['ready', 'migrate', 'migration', 'grants', 'finish'].includes(call)));
+        assert.ok(f.managed.recovery.pending());
+    }
+});
+
+test('recovery redelivers files to a stopped pgAdmin container without rebinding or replacing retained storage', async () => {
+    const f = recoveryFixture(true);
+    const start = f.ops.startPgAdmin;
+    f.ops.startPgAdmin = () => {
+        f.snapshot.containers.pgadmin.state = 'exited';
+        throw Error('interrupted');
+    };
+    await assert.rejects(f.setup(), /interrupted/);
+    f.ops.startPgAdmin = start;
+    f.ops.approve = async () => f.calls.push('approve');
+    await f.setup();
+    assert.equal(f.calls.filter(call => call === 'deliver-pg').length, 2);
+    assert.equal(f.calls.filter(call => call === 'bind-pg').length, 1);
+    assert.equal(f.snapshot.volumes.pgadmin_data, 'pg');
+    assert.equal(f.snapshot.volumes.mailpit_data, 'mail');
+    assert.equal(f.calls.at(-1), 'finish');
 });
 
 test('pgAdmin preparation resumes before volume creation and after binding without replacing storage', async () => {

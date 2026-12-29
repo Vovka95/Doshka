@@ -388,10 +388,15 @@ function verifyPgAdminVolume(ops, saved, identity) {
 
 // Use the same storage checks after interruption, including after the cluster was pinned.
 function recoveryOperations(ops, saved, identity) {
+    let startedId;
     function resources() {
-        const current = ops.resources();
+        const current = ops.resources({ pgAdminDelivery: true });
         if (current.volumes.pgadmin_data !== identity) throw new Error('The pgAdmin volume changed during recovery.');
         verifyPgAdminVolume(ops, saved, identity);
+        const pgAdmin = current.containers.pgadmin;
+        if (startedId && (pgAdmin?.id !== startedId || pgAdmin.state !== 'running')) {
+            throw new Error('The verified pgAdmin container changed or stopped. Preserve storage and review Local recovery.');
+        }
         return current;
     }
 
@@ -407,12 +412,18 @@ function recoveryOperations(ops, saved, identity) {
         const bound = resources();
         const container = bound.containers.pgadmin;
         const prior = expected.containers.pgadmin;
-        if (!container || (prior ? !same(prior, container) : container.state !== 'created')
+        if (!container || !['created', 'exited'].includes(container.state)
+            || (prior ? !same(prior, container) : container.state !== 'created')
             || !same({ ...bound, containers: { ...bound.containers, pgadmin: undefined } },
                 { ...expected, containers: { ...expected.containers, pgadmin: undefined } })) {
             throw new Error('Could not verify the stopped pgAdmin container. Preserve the volumes and review Local recovery.');
         }
+        ops.deliverPgAdminFiles(container.id, admin);
+        ops.assertTarget();
+        if (!same(resources(), bound)) throw new Error('Local resources changed during pgAdmin file delivery.');
         ops.startPgAdmin(container.id);
+        startedId = container.id;
+        ops.assertTarget();
     }
     return { ...ops, resources, startRecoveryPgAdmin };
 }

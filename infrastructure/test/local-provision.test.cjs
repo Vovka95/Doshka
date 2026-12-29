@@ -380,7 +380,10 @@ if (resource === 'network' && action === 'ls') {
             Type: 'volume', Name: scenario.endsWith('wrong-mount') ? 'foreign' : 'infrastructure_' + volume,
             Destination: mail ? '/data' : pg ? '/var/lib/pgadmin' : '/var/lib/postgresql/data',
         }];
-        if (pg) {
+        if (scenario.startsWith('pg-delivery')) {
+            mounts.push({ Type: 'bind', Destination: '/pgadmin4/servers.json', RW: false });
+            if (scenario.endsWith('redirect')) mounts.push({ Type: 'bind', Destination: '/run/secrets' });
+        } else if (pg) {
             mounts.push(
                 { Type: 'bind', Destination: '/pgadmin4/local-servers.json' },
                 { Type: 'bind', Destination: '/run/secrets/local_pgadmin_password' },
@@ -414,6 +417,11 @@ if (resource === 'network' && action === 'ls') {
 
     fs.writeFileSync(mock, 'pg-verified');
     assert.equal(adapter.resources().containers.pgadmin.address, '172.20.0.2');
+    assert.throws(() => adapter.resources({ pgAdminDelivery: true }), /Local resources could not be verified/);
+    fs.writeFileSync(mock, 'pg-delivery');
+    assert.equal(adapter.resources({ pgAdminDelivery: true }).containers.pgadmin.address, '172.20.0.2');
+    fs.writeFileSync(mock, 'pg-delivery-redirect');
+    assert.throws(() => adapter.resources({ pgAdminDelivery: true }), /Local resources could not be verified/);
     fs.writeFileSync(mock, 'pg-wrong-mount');
     assert.throws(() => adapter.resources(), /Local resources could not be verified/);
     for (const scenario of ['pg-nested-volume', 'pg-nested-bind', 'pg-nested-tmpfs', 'pg-tmpfs-map']) {
@@ -474,4 +482,52 @@ if (args[1] === 'inspect' && args.at(-1).includes('.Options')) {
     assert.deepEqual(done, release);
     assert.deepEqual(bind.slice(-6), ['create', '--no-recreate', '--no-build', '--pull', 'never', 'pgadmin']);
     assert.deepEqual(start, ['start', container]);
+});
+
+test('pgAdmin recovery streams only the password and preset to the exact ID and sanitizes copy failures', t => {
+    const bin = fs.mkdtempSync(path.join(tmpdir(), 'doshka-delivery-'));
+    t.after(() => fs.rmSync(bin, { recursive: true, force: true }));
+    const id = 'c'.repeat(64);
+    const admin = settings.DATABASE_USERNAME;
+    const password = record.credentials.pgadmin;
+    const preset = pgAdminPreset(admin, record.database);
+    fs.writeFileSync(path.join(bin, 'docker'), `#!${process.execPath}
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const { execFileSync } = require('node:child_process');
+if (process.argv[4] === 'image' || process.argv[4] === 'inspect') {
+    const changed = process.argv[4] === 'image' && fs.existsSync(__dirname + '/changed');
+    console.log('sha256:' + (changed ? 'c' : 'd').repeat(64));
+    process.exit(0);
+}
+assert.deepEqual(process.argv.slice(2), ['--host', '${target.endpoint}', 'cp', '-a', '-', '${id}:/']);
+assert.ok(!JSON.stringify(process.env).includes('${password}'));
+const input = fs.readFileSync(0);
+const tar = (...args) => execFileSync('/usr/bin/tar', args, { input, encoding: 'utf8' });
+const secret = 'run/secrets/local_pgadmin_password';
+const config = 'pgadmin4/local-servers.json';
+assert.deepEqual(tar('-tf', '-').trim().split('\\n'), [secret, config]);
+assert.equal(tar('-xOf', '-', secret), '${password}');
+assert.equal(tar('-xOf', '-', config), ${JSON.stringify(preset)});
+const field = offset => parseInt(input.toString('ascii', offset, offset + 7), 8);
+assert.deepEqual([field(100), field(108), field(1124), field(1132)], [0o400, 5050, 0o444, 0]);
+if (fs.existsSync(__dirname + '/fail')) {
+    console.error('${password}');
+    process.exitCode = 1;
+}
+`, { mode: 0o700 });
+    const ops = dockerProvisioning({
+        root: path.resolve(__dirname, '../..'), project: record.project,
+        env: { PATH: bin }, target, readTarget: () => target,
+    }, { settings, record, verify() {} });
+    assert.throws(() => ops.deliverPgAdminFiles('pgadmin', admin), /could not be verified/);
+    assert.throws(() => ops.deliverPgAdminFiles(id, 'foreign'), /could not be verified/);
+    ops.deliverPgAdminFiles(id, admin);
+    assert.deepEqual(fs.readdirSync(bin), ['docker']);
+    fs.writeFileSync(path.join(bin, 'fail'), '');
+    assert.throws(() => ops.deliverPgAdminFiles(id, admin), {
+        message: 'Could not deliver managed pgAdmin files. Preserve storage and retry setup.',
+    });
+    fs.writeFileSync(path.join(bin, 'changed'), '');
+    assert.throws(() => ops.deliverPgAdminFiles(id, admin), /pgAdmin image changed/);
 });
