@@ -161,6 +161,12 @@ async function provision(ops, managed) {
     await ready(resources());
 }
 
+function matchesVolume(identity, volume, project, installation) {
+    const [created, ...labels] = identity.split('|');
+    return /^\d{4}-\d{2}-\d{2}T/.test(created)
+        && labels.join('|') === `local|${volume}|${project}|${installation}`;
+}
+
 function dockerProvisioning({ root, project, env, target, readTarget, allowApplications = false }, { settings, record, verify }) {
     const endpointEnvironment = { ...env };
     delete endpointEnvironment.DOCKER_CONTEXT;
@@ -222,7 +228,7 @@ function dockerProvisioning({ root, project, env, target, readTarget, allowAppli
             if (!volumeNames.includes(name)) return [volume, undefined];
             const identity = metadata(['volume', 'inspect', name, '--format',
                 '{{.CreatedAt}}|{{.Driver}}|{{index .Labels "com.docker.compose.volume"}}|' + installations]);
-            if (!/^\d{4}-\d{2}-\d{2}T/.test(identity) || !identity.endsWith(`|local|${volume}|${expected}`)) {
+            if (!matchesVolume(identity, volume, project, record.id)) {
                 throw fail(preflightFailure);
             }
             return [volume, identity];
@@ -400,4 +406,4 @@ async function provisionLocal({ root, envFile, project, env, readTarget }) {
     return 0;
 }
 
-module.exports = { dockerProvisioning, pgAdminPreset, provision, provisionLocal, verifyPinnedDatabase };
+module.exports = { dockerProvisioning, matchesVolume, pgAdminPreset, provision, provisionLocal, verifyPinnedDatabase };

@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const { test } = require('node:test');
-const { resetLocal, managedDaily, prepareSchema, reviewedBatch } = require('../local-initial-schema.cjs');
+const { setupNeedsProvisioning, resetLocal, managedDaily, prepareSchema, reviewedBatch } = require('../local-initial-schema.cjs');
 
 const name = 'InitSchema1772654285985';
 const history = [{ name, timestamp: '1772654285985' }];
@@ -58,6 +58,63 @@ function fixture(state = 'unapplied', receipt = undefined) {
     };
     return { cluster, snapshot, catalog, calls, managed, ops };
 }
+
+function missingDatabase() {
+    const f = fixture('ready', true);
+    const { project, id } = f.managed.record;
+    f.pin = f.cluster + '\n2026-01-01T00:00:00Z|local|db_data|' + project + '|' + id;
+    f.managed.cluster.read = () => f.pin;
+    f.snapshot.volumes = { db_data: undefined, pgadmin_data: undefined, mailpit_data: undefined };
+    f.snapshot.containers = {};
+    f.snapshot.present = false;
+    return f;
+}
+
+test('setup identifies missing PostgreSQL with or without verified auxiliary volumes and never provisions', () => {
+    for (const retained of [false, true]) {
+        const { ops, managed, snapshot, calls } = missingDatabase();
+        if (retained) {
+            snapshot.present = true;
+            snapshot.volumes.pgadmin_data = 'verified-pgadmin';
+            snapshot.volumes.mailpit_data = 'verified-mailpit';
+        } else {
+            managed.migrationIntent.read = () => undefined;
+        }
+        assert.throws(() => setupNeedsProvisioning(ops, managed, snapshot), /infrastructure_db_data is missing.*empty database/);
+        assert.deepEqual(calls, ['target']);
+    }
+});
+
+test('setup refuses inconsistent checkpoints, replacement volumes and conflicting containers', () => {
+    for (const [change, reason] of [
+        [f => { f.pin = undefined; }, /checkpoint/],
+        [f => { f.pin = ''; }, /checkpoint/],
+        [f => { f.pin = '123456\ninvalid'; }, /checkpoint/],
+        [f => { f.pin += 'other'; }, /checkpoint/],
+        [f => { f.managed.intent.read = () => 'other'; }, /checkpoint/],
+        [f => { f.managed.migrationIntent.read = () => ''; }, /checkpoint/],
+        [f => { f.managed.migrationIntent.read = () => '{}'; }, /checkpoint/],
+        [f => { f.snapshot.volumes.db_data = 'replacement'; }, /identity changed/],
+        ...['pgadmin', 'doshka_web_api', 'doshka_web_client', 'database'].map(service =>
+            [f => { f.snapshot.containers[service] = { state: 'exited' }; }, /containers/]),
+    ]) {
+        const f = missingDatabase();
+        change(f);
+        assert.throws(() => setupNeedsProvisioning(f.ops, f.managed, f.snapshot), reason);
+        assert.deepEqual(f.calls, []);
+    }
+});
+
+test('setup preserves fresh provisioning and healthy verification and rechecks the missing target', () => {
+    const { ops, managed, snapshot, pin } = missingDatabase();
+    ops.assertTarget = () => { throw new Error('daemon changed'); };
+    assert.throws(() => setupNeedsProvisioning(ops, managed, snapshot), /daemon changed/);
+    snapshot.volumes.db_data = pin.split('\n')[1];
+    assert.equal(setupNeedsProvisioning(ops, managed, snapshot), false);
+    managed.cluster.read = managed.intent.read = managed.migrationIntent.read = () => undefined;
+    snapshot.volumes.db_data = undefined;
+    assert.equal(setupNeedsProvisioning(ops, managed, snapshot), true);
+});
 
 test('initial setup requires independent exact migration and grant approvals', async () => {
     const { ops, managed, snapshot, catalog, cluster, calls } = fixture();

@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
-const { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } = require('node:fs');
+const { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
@@ -55,6 +55,7 @@ if (args[0] === 'context') {
     } else if (args[2] === 'info') {
         console.log('fixture-daemon|linux');
     } else if (args[2] === 'volume' && args[3] === 'ls') {
+        if (mock.setup.inventoryFailure) process.exit(1);
         console.log(mock.setup.volumes || '');
     } else if (args[2] === 'ps' || args[2] === 'network') {
         console.log('');
@@ -138,6 +139,7 @@ require('node:readline/promises').createInterface = () => ({
         changeSetting(previous, replacement) {
             writeFileSync(envFile, settings.replace(previous, replacement));
         },
+        store: path.join(home, '.doshka', 'local'),
         removeSettings() {
             unlinkSync(envFile);
             unlinkSync(path.join(checkout, 'webApi', '.env.backend'));
@@ -407,5 +409,31 @@ test('reset requires Managed Local, fixed arguments, a terminal and a verified L
         assert.equal(result.status, 1, result.stderr);
         assert.match(result.stderr, reason);
         assert.ok(result.calls.every((args) => !args.some((arg) => ['exec', 'up', 'run', 'down', 'start'].includes(arg))));
+    }
+});
+
+test('only full setup diagnoses confirmed volume absence without changing installation files', (t) => {
+    const local = fixture(t);
+    local.removeSettings();
+    const result = local.run('setup', { args: ['--config-only'], setup: {} });
+    assert.equal(result.status, 0, result.stderr);
+    const record = path.join(local.store, readdirSync(local.store).find(file => file.endsWith('.json')));
+    const { id } = JSON.parse(readFileSync(record, 'utf8'));
+    writeFileSync(record + '.provision-intent', id, { mode: 0o600 });
+    writeFileSync(record + '.cluster-id', '123456\n2026-01-01T00:00:00Z|local|db_data|infrastructure|' + id, { mode: 0o600 });
+    const files = () => readdirSync(local.store).map(file => [file, readFileSync(path.join(local.store, file))]);
+    const before = files();
+    for (const [command, setup, reason] of [
+        ['setup', {}, /infrastructure_db_data is missing/],
+        ['setup', { inventoryFailure: true }, /could not be verified/],
+        ['dev', {}, /volume is missing or changed/],
+    ]) {
+        const run = local.run(command, { setup });
+        assert.equal(run.status, 1, run.stderr);
+        assert.match(run.stderr, reason);
+        assert.deepEqual(files(), before);
+        assert.ok(run.calls.every(args => args[0] === 'context' ||
+            ['info', 'ps', 'network ls', 'volume ls', 'compose version'].includes(
+                ['info', 'ps'].includes(args[2]) ? args[2] : args.slice(2, 4).join(' '))));
     }
 });

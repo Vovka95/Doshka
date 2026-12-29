@@ -4,7 +4,7 @@ const { join } = require('node:path');
 const { createInterface } = require('node:readline/promises');
 const { setTimeout: delay } = require('node:timers/promises');
 const { managedBindings, withProvisioningRecord } = require('./local-managed-config.cjs');
-const { dockerProvisioning, pgAdminPreset, provision, verifyPinnedDatabase } = require('./local-provision.cjs');
+const { dockerProvisioning, matchesVolume, pgAdminPreset, provision, verifyPinnedDatabase } = require('./local-provision.cjs');
 
 const initialMigration = 'InitSchema1772654285985';
 const base = 'infrastructure/docker-compose.yml';
@@ -73,6 +73,10 @@ function checkedPin(managed, snapshot) {
 function checkedIntent(managed, cluster) {
     const text = managed.migrationIntent.read();
     if (!text) return undefined;
+    return validateIntent(managed, cluster, text);
+}
+
+function validateIntent(managed, cluster, text) {
     let value;
     try {
         value = JSON.parse(text);
@@ -346,6 +350,36 @@ function schemaOperations(options, managed) {
     };
 }
 
+function setupNeedsProvisioning(ops, managed, snapshot) {
+    const saved = managed.cluster.read();
+    if (saved === undefined) {
+        if (managed.migrationIntent.read() !== undefined) {
+            throw new Error('Migration checkpoint without a PostgreSQL cluster pin. Preserve the installation for operator review.');
+        }
+        return true;
+    }
+
+    const { project, id } = managed.record;
+    const [cluster, volume, ...extra] = saved.split('\n');
+    if (managed.intent.read() !== id || !/^\d+$/.test(cluster) || extra.length
+        || !volume || !matchesVolume(volume, 'db_data', project, id)) {
+        throw new Error('Invalid Managed Local PostgreSQL checkpoint. Preserve the installation for operator review.');
+    }
+    if (snapshot.volumes.db_data === volume) return false;
+    if (snapshot.volumes.db_data !== undefined) {
+        throw new Error('PostgreSQL volume identity changed. Preserve the volume and verify the Docker target and original installation.');
+    }
+
+    const receipt = managed.migrationIntent.read();
+    if (receipt !== undefined) validateIntent(managed, cluster, receipt);
+    if (Object.keys(snapshot.containers).some(service => service !== 'mailpit')) {
+        throw new Error('PostgreSQL volume missing with conflicting Local containers. Review the project containers and preserve all volumes before retrying setup.');
+    }
+    ops.assertTarget();
+    throw new Error(`Managed Local PostgreSQL volume ${project}_db_data is missing. Verify the Docker context and daemon. `
+        + 'Preserve remaining resources and follow Local operator recovery to restore a backup or provision an empty database.');
+}
+
 async function manageSchema(options, action) {
     const target = options.readTarget();
     return withProvisioningRecord({ ...options, daemon: target.daemon }, async (managed) => {
@@ -355,7 +389,7 @@ async function manageSchema(options, action) {
             return managedDaily(action, ops, managed, options.root);
         }
         let snapshot = ops.resources();
-        const needsProvisioning = action === 'setup' && !managed.cluster.read();
+        const needsProvisioning = action === 'setup' && setupNeedsProvisioning(ops, managed, snapshot);
         if (needsProvisioning) {
             if (snapshot.present && managed.intent.read() !== managed.record.id) {
                 throw new Error('Unexpected Local resources are present. No environment was adopted.');
@@ -490,4 +524,4 @@ async function managedDaily(action, ops, managed, root) {
     return 0;
 }
 
-module.exports = { manageSchema, resetLocal, managedDaily, prepareSchema, reviewedBatch, schemaOperations };
+module.exports = { manageSchema, setupNeedsProvisioning, resetLocal, managedDaily, prepareSchema, reviewedBatch, schemaOperations };
