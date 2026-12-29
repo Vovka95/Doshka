@@ -379,12 +379,56 @@ function setupAction(ops, managed, snapshot) {
     return 'recover';
 }
 
+function verifyPgAdminVolume(ops, saved, identity) {
+    if (!identity || (saved.pgAdminVolume !== null && saved.pgAdminVolume !== identity)) {
+        throw new Error('The approved pgAdmin volume is missing or changed. Preserve the installation for operator review.');
+    }
+    ops.verifyReplacement(saved.pgAdminVolume === null ? saved.id : null, identity, 'pgadmin_data');
+}
+
+// Use the same storage checks after interruption, including after the cluster was pinned.
+function recoveryOperations(ops, saved, identity) {
+    function resources() {
+        const current = ops.resources();
+        if (current.volumes.pgadmin_data !== identity) throw new Error('The pgAdmin volume changed during recovery.');
+        verifyPgAdminVolume(ops, saved, identity);
+        return current;
+    }
+
+    function startRecoveryPgAdmin(expected, admin) {
+        if (!expected.containers.pgadmin) {
+            ops.withPgAdminVolume(() => {
+                ops.assertTarget();
+                if (!same(resources(), expected)) throw new Error('Local resources changed before binding pgAdmin.');
+                ops.ensure('pgadmin', undefined, admin, true);
+            });
+        }
+        ops.assertTarget();
+        const bound = resources();
+        const container = bound.containers.pgadmin;
+        const prior = expected.containers.pgadmin;
+        if (!container || (prior ? !same(prior, container) : container.state !== 'created')
+            || !same({ ...bound, containers: { ...bound.containers, pgadmin: undefined } },
+                { ...expected, containers: { ...expected.containers, pgadmin: undefined } })) {
+            throw new Error('Could not verify the stopped pgAdmin container. Preserve the volumes and review Local recovery.');
+        }
+        ops.startPgAdmin(container.id);
+    }
+    return { ...ops, resources, startRecoveryPgAdmin };
+}
+
 async function recoverDatabase(ops, managed, snapshot, pending) {
     const { record, recovery, intent, cluster, migrationIntent } = managed;
     const checkpoints = pending ? pending.checkpoints : recovery.snapshot();
     const [previous, volume] = checkpoints['cluster-id'].split('\n');
     const name = record.project + '_db_data';
     const existing = snapshot.volumes.db_data;
+    const pgAdmin = snapshot.volumes.pgadmin_data;
+    function verifyReviewedStorage() {
+        if (pending && (pgAdmin || pending.pgAdminVolume !== null)) verifyPgAdminVolume(ops, pending, pgAdmin);
+        if (!pending && pgAdmin) ops.verifyReplacement(null, pgAdmin, 'pgadmin_data');
+    }
+    verifyReviewedStorage();
     const active = () => [intent.read(), cluster.read(), migrationIntent.read()];
     const reviewed = active();
     if (existing) {
@@ -404,12 +448,14 @@ async function recoverDatabase(ops, managed, snapshot, pending) {
     await ops.confirm('recover', {
         ...ops.target, project: record.project, database: record.database, installation: record.id,
         previousCluster: previous, previousVolume: volume, replacement: name, resources: snapshot,
+        pgAdminVolume: pgAdmin ? 'Preserve verified pgAdmin storage' : 'Create new pgAdmin storage',
         recovery: pending?.id, checkpoints: createHash('sha256').update(JSON.stringify(checkpoints)).digest('hex'),
         operations: ['Archive previous database checkpoints', 'Initialize or resume an empty database and pgAdmin',
             'Create restricted roles, uuid-ossp and prerequisite grants'],
     });
     function unchanged() {
         ops.assertTarget();
+        verifyReviewedStorage();
         if (!same(snapshot, ops.resources()) || !same(pending, recovery.pending()) || !same(reviewed, active())) {
             throw new Error('Local recovery target changed. Preserve the resources and rerun npm run docker:setup.');
         }
@@ -417,7 +463,7 @@ async function recoverDatabase(ops, managed, snapshot, pending) {
     unchanged();
     ops.prepareImages(true);
     unchanged();
-    const saved = pending ?? recovery.archive(checkpoints);
+    const saved = pending ?? recovery.archive(checkpoints, pgAdmin ?? null);
     if (!existing) {
         if (pending) recovery.resume(saved);
         ops.assertTarget();
@@ -425,16 +471,23 @@ async function recoverDatabase(ops, managed, snapshot, pending) {
         ops.createReplacement(saved.id);
     }
 
-    // Bind the checked volume to a stopped container before starting its entrypoint.
-    // A volume in use cannot be removed between verification and startup.
+    // Establish both volume identities before Compose can create either service.
     const replacement = existing ?? ops.resources().volumes.db_data;
+    const expected = { ...snapshot, present: true, volumes: { ...snapshot.volumes, db_data: replacement } };
+    ops.assertTarget();
+    if (!same(ops.resources(), expected)) throw new Error('Unexpected Local resources before pgAdmin volume preparation.');
+    ops.verifyReplacement(saved.id, replacement);
+    if (!pgAdmin) {
+        ops.createReplacement(saved.id, 'pgadmin_data');
+        expected.volumes.pgadmin_data = ops.resources().volumes.pgadmin_data;
+    }
+    const guarded = recoveryOperations(ops, saved, expected.volumes.pgadmin_data);
     function verifiedResources() {
-        const current = ops.resources();
+        const current = guarded.resources();
         if (!replacement || current.volumes.db_data !== replacement
             || (snapshot.network && current.network !== snapshot.network)
             || !same(current.containers.mailpit, snapshot.containers.mailpit)
             || current.volumes.mailpit_data !== snapshot.volumes.mailpit_data
-            || (snapshot.volumes.pgadmin_data && current.volumes.pgadmin_data !== snapshot.volumes.pgadmin_data)
             || Object.keys(current.containers).some(service => service.startsWith('doshka_web_'))) {
             throw new Error('Local resources changed during recovery. Preserve the volumes and review Local recovery.');
         }
@@ -443,7 +496,7 @@ async function recoverDatabase(ops, managed, snapshot, pending) {
     }
     ops.assertTarget();
     const before = verifiedResources();
-    if (!same(before, { ...snapshot, present: true, volumes: { ...snapshot.volumes, db_data: replacement } })) {
+    if (!same(before, expected)) {
         throw new Error('Unexpected Local resources before database creation. Review Local recovery.');
     }
     if (!before.containers.database) ops.ensure('database', undefined, undefined, true);
@@ -457,7 +510,7 @@ async function recoverDatabase(ops, managed, snapshot, pending) {
     }
     if (intent.read() === undefined) intent.write(record.id);
     await provision({
-        ...ops, resources: verifiedResources,
+        ...guarded, resources: verifiedResources,
         async inventory(current, wait) {
             const status = await ops.inventory(current, wait);
             if (status.cluster === previous) throw new Error('Previous cluster found. Stop and review Local recovery.');
@@ -468,7 +521,7 @@ async function recoverDatabase(ops, managed, snapshot, pending) {
             if (!same(initial, bound)) throw new Error('Replacement changed after approval. Review Local recovery.');
         },
     }, managed);
-    return saved;
+    return { saved, guarded };
 }
 
 async function manageSchema(options, action) {
@@ -497,12 +550,16 @@ async function runSchema(action, ops, managed, root) {
     const pin = recovery && managed.cluster.read();
     const resuming = recovery && (pin === undefined || pin === recovery.checkpoints['cluster-id']);
     if (recovery && !resuming) {
+        verifyPgAdminVolume(ops, recovery, snapshot.volumes.pgadmin_data);
+        ops = recoveryOperations(ops, recovery, snapshot.volumes.pgadmin_data);
         ops.verifyReplacement(recovery.id, snapshot.volumes.db_data);
         checkedPin(managed, snapshot);
     }
     const step = resuming ? 'recover' : action === 'setup' && setupAction(ops, managed, snapshot);
     if (step === 'recover') {
-        recovery = await recoverDatabase(ops, managed, snapshot, recovery);
+        const result = await recoverDatabase(ops, managed, snapshot, recovery);
+        recovery = result.saved;
+        ops = result.guarded;
         snapshot = ops.resources();
     } else if (step === 'provision') {
         if (snapshot.present && managed.intent.read() !== managed.record.id) {

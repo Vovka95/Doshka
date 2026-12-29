@@ -437,3 +437,13 @@ test('recovery never replaces a colliding archive or follows a checkpoint symlin
     assert.ok(existsSync(f.file + '.cluster-id'));
     assert.deepEqual(readdirSync(f.archives), [id + '.json']);
 });
+
+test('the protected archive preserves the original pgAdmin decision across retries', async (t) => {
+    for (const retained of [true, false]) {
+        const f = await recoveryFixture(t);
+        const identity = retained ? '2026-01-01T00:00:00Z|local|pgadmin_data|infrastructure|' + f.checkpoints['provision-intent'] : null;
+        assert.throws(() => f.run("recovery.archive(recovery.snapshot(), 'foreign')"), /Invalid Local recovery archive/);
+        f.run(`recovery.archive(recovery.snapshot(), ${JSON.stringify(identity)})`);
+        assert.equal(JSON.parse(f.run('console.log(JSON.stringify(recovery.pending().pgAdminVolume))')), identity);
+    }
+});

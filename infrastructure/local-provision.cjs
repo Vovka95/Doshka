@@ -157,7 +157,8 @@ async function provision(ops, managed) {
             throw new Error('Local resources changed before pgAdmin startup. Review the new state and rerun setup.');
         }
         console.log('Starting managed Local pgAdmin without replacing saved registrations.');
-        ensure('pgadmin', database.containers.pgadmin, status.admin);
+        if (ops.startRecoveryPgAdmin) ops.startRecoveryPgAdmin(database, status.admin);
+        else ensure('pgadmin', database.containers.pgadmin, status.admin);
     }
     await ready(resources());
 }
@@ -363,25 +364,48 @@ function dockerProvisioning({ root, project, env, target, readTarget, allowAppli
         }
     }
 
-    function createReplacement(id) {
-        const name = project + '_db_data';
+    function createReplacement(id, volume = 'db_data') {
+        const name = project + '_' + volume;
         docker(['volume', 'create', '--driver', 'local',
             '--label', 'com.docker.compose.project=' + project,
-            '--label', 'com.docker.compose.volume=db_data',
+            '--label', 'com.docker.compose.volume=' + volume,
             '--label', label + '=' + record.id, '--label', recoveryLabel + '=' + id, name],
         'Could not create the replacement volume. Preserve existing resources and rerun npm run docker:setup.');
     }
 
     // Docker may return an existing volume from create. Check the recovery label
-    // together with the inventory identity before binding or starting PostgreSQL.
-    function verifyReplacement(id, identity) {
-        const actual = metadata(['volume', 'inspect', project + '_db_data', '--format',
+    // together with the inventory identity. Only retained pgAdmin storage
+    // predates this recovery and can be verified without the new label.
+    function verifyReplacement(id, identity, volume = 'db_data') {
+        if (!id && !(volume === 'pgadmin_data' && id === null)) throw fail(preflightFailure);
+        const tag = id ? '{{index .Labels "' + recoveryLabel + '"}}' : '';
+        const actual = metadata(['volume', 'inspect', project + '_' + volume, '--format',
             '{{.CreatedAt}}|{{.Driver}}|{{index .Labels "com.docker.compose.volume"}}|' +
             '{{index .Labels "com.docker.compose.project"}}|{{index .Labels "' + label + '"}}|' +
-            '{{index .Labels "' + recoveryLabel + '"}}|{{if .Options}}1{{else}}0{{end}}']);
-        if (!identity || actual !== identity + '|' + id + '|0') {
-            throw fail('Unexpected PostgreSQL replacement volume. Preserve it and review Local recovery.');
+            tag + '|{{if .Options}}1{{else}}0{{end}}']);
+        if (!identity || actual !== identity + '|' + (id ?? '') + '|0') {
+            const service = volume === 'db_data' ? 'PostgreSQL' : 'pgAdmin';
+            throw fail(`Unexpected ${service} replacement volume. Preserve it and review Local recovery.`);
         }
+    }
+
+    // Docker can populate an empty volume during container creation. Hold a
+    // read-only, no-copy reference while rechecking it and binding pgAdmin.
+    function withPgAdminVolume(bind) {
+        const holder = docker(['create', '--pull', 'never', '--network', 'none', '--mount',
+            `type=volume,source=${project}_pgadmin_data,target=/var/lib/pgadmin,readonly,volume-nocopy`,
+            'dpage/pgadmin4:latest'], 'Could not reserve pgAdmin storage. Review Local recovery.');
+        if (!/^[0-9a-f]{64}$/.test(holder)) throw fail(preflightFailure);
+        try {
+            bind();
+        } finally {
+            docker(['rm', holder], 'Could not release the temporary pgAdmin volume reference. Preserve the volume and review Local recovery.');
+        }
+    }
+
+    function startPgAdmin(id) {
+        if (!/^[0-9a-f]{64}$/.test(id)) throw fail(preflightFailure);
+        docker(['start', id], 'Could not start the verified pgAdmin container. Review Local recovery.', { timeout: 45000 });
     }
 
     function ensure(service, existing, admin, createOnly = false) {
@@ -419,7 +443,7 @@ function dockerProvisioning({ root, project, env, target, readTarget, allowAppli
         throw fail('Managed pgAdmin did not become ready. Preserve its volume and inspect the Local service diagnostics.');
     }
 
-    return { target, resources, inventory, approve, createReplacement, verifyReplacement, ensure, apply, auth, ready, assertTarget, docker, psql, imageId, inspectCluster };
+    return { target, resources, inventory, approve, createReplacement, verifyReplacement, withPgAdminVolume, startPgAdmin, ensure, apply, auth, ready, assertTarget, docker, psql, imageId, inspectCluster };
 }
 
 async function provisionLocal({ root, envFile, project, env, readTarget }) {

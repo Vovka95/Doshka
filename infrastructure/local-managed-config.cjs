@@ -234,13 +234,15 @@ function recoveryFiles(recordPath, store, managed) {
         return saved;
     }
 
-    function archive(expected) {
+    function archive(expected, pgAdminVolume = null) {
         const checkpoints = snapshot();
         if (JSON.stringify(checkpoints) !== JSON.stringify(expected)) {
             throw new Error('Local recovery checkpoints changed after approval. Run setup again.');
         }
         const id = randomUUID();
-        const saved = { id, checkpoints };
+        if (pgAdminVolume !== null && (typeof pgAdminVolume !== 'string'
+            || !pgAdminVolume.endsWith(`|local|pgadmin_data|${record.project}|${record.id}`))) throw invalid();
+        const saved = { id, checkpoints, pgAdminVolume };
         const bytes = JSON.stringify(saved) + '\n';
         protectedDirectory(directory, true);
         publishFile(join(directory, id + '.json'), bytes);

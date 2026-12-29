@@ -357,8 +357,9 @@ const args = process.argv.slice(4);
 const [resource, action] = args;
 const expected = 'infrastructure|fixture-installation';
 const mail = scenario.startsWith('mail');
-const service = mail ? 'mailpit' : 'database';
-const volume = mail ? 'mailpit_data' : 'db_data';
+const pg = scenario.startsWith('pg-');
+const service = mail ? 'mailpit' : pg ? 'pgadmin' : 'database';
+const volume = mail ? 'mailpit_data' : pg ? 'pgadmin_data' : 'db_data';
 if (resource === 'network' && action === 'ls') {
     console.log('infrastructure_default');
 } else if (resource === 'network' && action === 'inspect') {
@@ -375,17 +376,17 @@ if (resource === 'network' && action === 'ls') {
     if (format.includes('.Mounts')) {
         console.log(JSON.stringify([{
             Type: 'volume', Name: scenario.endsWith('wrong-mount') ? 'foreign' : 'infrastructure_' + volume,
-            Destination: mail ? '/data' : '/var/lib/postgresql/data',
+            Destination: mail ? '/data' : pg ? '/var/lib/pgadmin' : '/var/lib/postgresql/data',
         }]));
     } else if (format.includes('.Config.Image')) {
-        console.log(mail ? 'axllent/mailpit:v1.35.1' : 'postgres:16');
+        console.log(mail ? 'axllent/mailpit:v1.35.1' : pg ? 'dpage/pgadmin4' : 'postgres:16');
     } else if (format.includes('.NetworkSettings.Networks')) {
         console.log(JSON.stringify({ infrastructure_default: { NetworkID: 'fixture-network', IPAddress: '172.20.0.2' } }));
     } else if (format.includes('.HostConfig.PortBindings')) {
         console.log(JSON.stringify(mail ? {
             '8025/tcp': [{ HostIp: scenario === 'mail-public' ? '0.0.0.0' : '127.0.0.1', HostPort: '8025' }],
             '1025/tcp': scenario === 'mail-smtp' ? [{ HostIp: '127.0.0.1', HostPort: '1025' }] : undefined,
-        } : { '5432/tcp': [{ HostIp: '127.0.0.1', HostPort: '5432' }] }));
+        } : pg ? { '80/tcp': [{ HostIp: '127.0.0.1', HostPort: '5050' }] } : { '5432/tcp': [{ HostIp: '127.0.0.1', HostPort: '5432' }] }));
     } else {
         process.exitCode = 99;
     }
@@ -398,6 +399,10 @@ if (resource === 'network' && action === 'ls') {
         env: { PATH: bin }, target, readTarget: () => target,
     }, { settings, record, verify() {} });
 
+    fs.writeFileSync(mock, 'pg-verified');
+    assert.equal(adapter.resources().containers.pgadmin.address, '172.20.0.2');
+    fs.writeFileSync(mock, 'pg-wrong-mount');
+    assert.throws(() => adapter.resources(), /Local resources could not be verified/);
     fs.writeFileSync(mock, 'mail');
     assert.equal(adapter.resources().containers.mailpit.address, '172.20.0.2');
     for (const scenario of ['mail-public', 'mail-smtp', 'mail-wrong-mount']) {
@@ -410,4 +415,46 @@ if (resource === 'network' && action === 'ls') {
     assert.throws(() => adapter.resources(), /Local resources could not be verified/);
     fs.writeFileSync(mock, 'wrong-mount');
     assert.throws(() => adapter.resources(), /Local resources could not be verified/);
+});
+
+test('recovery rejects pgAdmin driver options and reserves storage without copying or starting the holder', t => {
+    const bin = fs.mkdtempSync(path.join(tmpdir(), 'doshka-pgadmin-test-'));
+    t.after(() => fs.rmSync(bin, { recursive: true, force: true }));
+    const holder = 'a'.repeat(64);
+    const container = 'b'.repeat(64);
+    fs.writeFileSync(path.join(bin, 'docker'), `#!${process.execPath}
+const fs = require('node:fs');
+const args = process.argv.slice(4);
+fs.appendFileSync(__dirname + '/calls', JSON.stringify(args) + '\\n');
+if (args[0] === 'create') console.log('${holder}');
+if (args[1] === 'inspect' && args.at(-1).includes('.Options')) {
+    const tag = args.at(-1).includes('com.doshka.local.recovery') ? 'unique' : '';
+    console.log('identity|' + tag + '|' + (fs.existsSync(__dirname + '/unsafe') ? '1' : '0'));
+}
+`, { mode: 0o700 });
+    const ops = dockerProvisioning({
+        root: path.resolve(__dirname, '../..'), project: record.project,
+        env: { PATH: bin }, target, readTarget: () => target,
+    }, { settings, record, verify() {} });
+    ops.createReplacement('unique', 'pgadmin_data');
+    ops.verifyReplacement('unique', 'identity', 'pgadmin_data');
+    ops.verifyReplacement(null, 'identity', 'pgadmin_data');
+    assert.throws(() => ops.verifyReplacement('other', 'identity', 'pgadmin_data'), /pgAdmin/);
+    fs.writeFileSync(path.join(bin, 'unsafe'), '');
+    for (const id of ['unique', null]) {
+        assert.throws(() => ops.verifyReplacement(id, 'identity', 'pgadmin_data'), /pgAdmin/);
+    }
+    assert.throws(() => ops.withPgAdminVolume(() => { throw Error('changed'); }), /changed/);
+    ops.withPgAdminVolume(() => ops.ensure('pgadmin', undefined, settings.DATABASE_USERNAME, true));
+    ops.startPgAdmin(container);
+    const calls = fs.readFileSync(path.join(bin, 'calls'), 'utf8').trim().split('\n').map(JSON.parse);
+    assert.equal(calls[0].at(-1), 'infrastructure_pgadmin_data');
+    assert.ok(calls[0].includes('com.docker.compose.volume=pgadmin_data'));
+    const [reserve, release, again, bind, done, start] = calls.slice(-6);
+    assert.ok(reserve.includes('type=volume,source=infrastructure_pgadmin_data,target=/var/lib/pgadmin,readonly,volume-nocopy'));
+    assert.deepEqual(reserve, again);
+    assert.deepEqual(release, ['rm', holder]);
+    assert.deepEqual(done, release);
+    assert.deepEqual(bind.slice(-6), ['create', '--no-recreate', '--no-build', '--pull', 'never', 'pgadmin']);
+    assert.deepEqual(start, ['start', container]);
 });
