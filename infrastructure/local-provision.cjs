@@ -2,7 +2,7 @@ const { spawnSync } = require('node:child_process');
 const { readFileSync } = require('node:fs');
 const { isIPv4 } = require('node:net');
 const { constants: { signals } } = require('node:os');
-const { join } = require('node:path');
+const { join, posix } = require('node:path');
 const { createInterface } = require('node:readline/promises');
 const { setTimeout: delay } = require('node:timers/promises');
 const { withProvisioningRecord } = require('./local-managed-config.cjs');
@@ -259,6 +259,20 @@ function dockerProvisioning({ root, project, env, target, readTarget, allowAppli
             const mounted = mounts.filter((mount) => mount.Destination === mountPath);
             if (volume && (mounted.length !== 1 || mounted[0].Type !== 'volume' || mounted[0].Name !== `${project}_${volume}`)) {
                 throw fail(preflightFailure);
+            }
+            if (service === 'pgadmin') {
+                // A child mount can redirect writes even when the data volume matches.
+                // Include tmpfs targets configured separately from Docker's mount list.
+                const tmpfs = metadata(['inspect', id, '--format',
+                    '{{range $path, $_ := .HostConfig.Tmpfs}}{{println (json $path)}}{{end}}' +
+                    '{{range .HostConfig.Mounts}}{{if eq .Type "tmpfs"}}{{println (json .Target)}}{{end}}{{end}}']);
+                const otherTargets = mounts.filter(mount => mount !== mounted[0]).map(mount => mount.Destination);
+                if (tmpfs) otherTargets.push(...tmpfs.split('\n').map(JSON.parse));
+                for (const target of otherTargets) {
+                    if (typeof target !== 'string' || !posix.isAbsolute(target)) throw fail(preflightFailure);
+                    const path = posix.normalize(target);
+                    if (path === mountPath || path.startsWith(mountPath + '/')) throw fail(preflightFailure);
+                }
             }
             if (app && mounts.some((mount) => mount.Type === 'volume')) throw fail(preflightFailure);
             const networks = JSON.parse(metadata(['inspect', id, '--format', '{{json .NetworkSettings.Networks}}']));

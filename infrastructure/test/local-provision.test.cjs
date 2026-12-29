@@ -345,7 +345,7 @@ else if (mode !== 'success') process.exitCode = 17;
     assert.equal(run('success', 'unknown flag: --synthetic-token'), 'synthetic-stdout');
 });
 
-test('Docker inventory rejects a mismatched installation label or database mount', (t) => {
+test('Docker inventory verifies service mounts and rejects nested pgAdmin storage', (t) => {
     const bin = fs.mkdtempSync(path.join(tmpdir(), 'doshka-inventory-test-'));
     t.after(() => fs.rmSync(bin, { recursive: true, force: true }));
     const mock = path.join(bin, 'mock');
@@ -373,11 +373,24 @@ if (resource === 'network' && action === 'ls') {
     console.log('a'.repeat(64) + '|infrastructure-' + service + '-1|running|infrastructure|' + service + '|fixture-installation');
 } else if (resource === 'inspect') {
     const format = args.at(-1);
-    if (format.includes('.Mounts')) {
-        console.log(JSON.stringify([{
+    if (format.includes('.HostConfig.Tmpfs')) {
+        if (scenario === 'pg-tmpfs-map') console.log(JSON.stringify('/var/lib/pgadmin/cache'));
+    } else if (format.includes('.Mounts')) {
+        const mounts = [{
             Type: 'volume', Name: scenario.endsWith('wrong-mount') ? 'foreign' : 'infrastructure_' + volume,
             Destination: mail ? '/data' : pg ? '/var/lib/pgadmin' : '/var/lib/postgresql/data',
-        }]));
+        }];
+        if (pg) {
+            mounts.push(
+                { Type: 'bind', Destination: '/pgadmin4/local-servers.json' },
+                { Type: 'bind', Destination: '/run/secrets/local_pgadmin_password' },
+                { Type: 'bind', Destination: '/var/lib/pgadmin-other/files' }
+            );
+            if (scenario.startsWith('pg-nested-')) {
+                mounts.push({ Type: scenario.slice(10), Destination: '/var/lib/pgadmin/storage/user' });
+            }
+        }
+        console.log(JSON.stringify(mounts));
     } else if (format.includes('.Config.Image')) {
         console.log(mail ? 'axllent/mailpit:v1.35.1' : pg ? 'dpage/pgadmin4' : 'postgres:16');
     } else if (format.includes('.NetworkSettings.Networks')) {
@@ -403,6 +416,10 @@ if (resource === 'network' && action === 'ls') {
     assert.equal(adapter.resources().containers.pgadmin.address, '172.20.0.2');
     fs.writeFileSync(mock, 'pg-wrong-mount');
     assert.throws(() => adapter.resources(), /Local resources could not be verified/);
+    for (const scenario of ['pg-nested-volume', 'pg-nested-bind', 'pg-nested-tmpfs', 'pg-tmpfs-map']) {
+        fs.writeFileSync(mock, scenario);
+        assert.throws(() => adapter.resources(), /Local resources could not be verified/, scenario);
+    }
     fs.writeFileSync(mock, 'mail');
     assert.equal(adapter.resources().containers.mailpit.address, '172.20.0.2');
     for (const scenario of ['mail-public', 'mail-smtp', 'mail-wrong-mount']) {
