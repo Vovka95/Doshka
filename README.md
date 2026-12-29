@@ -57,6 +57,8 @@ Open `http://localhost:5173`. Vite requires that port and uses `--host`, so chec
 
 Run `npm run docker:dev` after verifying that the approved Local database already has a compatible schema and the restricted Runtime role has the required grants. For a fresh managed installation, run `npm run docker:setup` first. For a fresh manually configured database, run `npm run docker:db:start` to start only the database service, provision it, apply the reviewed migrations through the dedicated one-shot service, and grant Runtime access before starting the stack. Migration execution and provisioning each require separate authorization. Follow the [Local setup and transition procedure](docs/development/database-role-provisioning.md) and the [migration command contract](docs/development/environment-configuration.md#apply-a-reviewed-migration).
 
+**Missing Managed Local PostgreSQL volume?** If you intentionally deleted it and want an empty database, run `npm run docker:setup` without flags. Leave the installation files in place. If you need the old data or are unsure which Docker daemon is active, cancel and [review the recovery options](docs/development/environment-configuration.md#recover-a-missing-managed-local-postgresql-volume).
+
 ## Commands and side effects
 
 Run from the repository root. Check [root](package.json), [Frontend](webClient/package.json) and [Backend](webApi/package.json) scripts before use. See [Local Docker commands by installation mode](docs/development/environment-configuration.md#local-docker-commands). Database helpers, application shells, the pgAdmin launcher and volume removal are available only on manual installations.
@@ -65,7 +67,7 @@ Run from the repository root. Check [root](package.json), [Frontend](webClient/p
 | --- | --- |
 | `npm run docker:ps` / `npm run docker:logs` | List Local services / follow their logs |
 | `npm run docker:doctor` | Check Local prerequisites, configuration, and Docker metadata. [Diagnostic checks](docs/development/environment-configuration.md#diagnose-the-local-stack) |
-| `npm run docker:setup` | Prepare a fresh managed Local installation with explicit approvals. Then run `npm run docker:dev`. |
+| `npm run docker:setup` | Prepare or verify Managed Local, or [recover a missing PostgreSQL volume](docs/development/environment-configuration.md#recover-a-missing-managed-local-postgresql-volume) with explicit approval. Then run `npm run docker:dev`. |
 | `npm run docker:setup -- --config-only` | Prepare managed Local configuration for a new installation. [Managed setup contract](docs/development/environment-configuration.md#managed-local-setup-contract) |
 | `npm run docker:setup -- --provision-only` | Prepare managed PostgreSQL prerequisites and pgAdmin without applying the initial migration. |
 | `npm run docker:reset` | Managed Local only. Stop the application first, then confirm deletion of all users and database-backed tokens and sessions. Existing access JWTs may remain valid until expiration. [Reset procedure](docs/development/environment-configuration.md#reset-managed-local-application-data) |
