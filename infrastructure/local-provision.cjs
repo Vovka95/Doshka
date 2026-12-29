@@ -452,10 +452,34 @@ function dockerProvisioning({ root, project, env, target, readTarget, allowAppli
         }
     }
 
+    function pgAdminStartup(inspect) {
+        // Read only the two startup fields. Never echo arguments or JSON parse errors.
+        const message = 'Could not verify pgAdmin startup configuration. Review Local recovery.';
+        const raw = docker([...inspect, '--format', '[{{json .Config.Entrypoint}},{{json .Config.Cmd}}]'], message);
+        let fields;
+        try {
+            fields = JSON.parse(raw);
+        } catch {
+            throw fail(message);
+        }
+        if (!Array.isArray(fields) || fields.length !== 2
+            || !fields.every(field => field === null || (Array.isArray(field) && field.every(arg => typeof arg === 'string')))) {
+            throw fail(message);
+        }
+        // Docker can represent an unset command as either null or an empty array.
+        const [entrypoint, command] = fields.map(field => field ?? []);
+        if (!(entrypoint[0] ?? command[0])) throw fail(message);
+        return JSON.stringify([entrypoint, command]);
+    }
+
     function deliverPgAdminFiles(id, admin) {
         if (!/^[0-9a-f]{64}$/.test(id) || admin !== settings.DATABASE_USERNAME) throw fail(preflightFailure);
-        if (metadata(['inspect', id, '--format', '{{.Image}}']) !== imageId('dpage/pgadmin4:latest')) {
+        const image = imageId('dpage/pgadmin4:latest');
+        if (metadata(['inspect', id, '--format', '{{.Image}}']) !== image) {
             throw fail('The pgAdmin image changed. Review Local recovery before delivering credentials.');
+        }
+        if (pgAdminStartup(['container', 'inspect', id]) !== pgAdminStartup(['image', 'inspect', image])) {
+            throw fail('The pgAdmin startup configuration differs from the verified image. Review Local recovery.');
         }
         docker(['cp', '-a', '-', id + ':/'], 'Could not deliver managed pgAdmin files. Preserve storage and retry setup.', {
             input: pgAdminFiles(record.credentials.pgadmin, pgAdminPreset(admin, record.database)),

@@ -484,7 +484,7 @@ if (args[1] === 'inspect' && args.at(-1).includes('.Options')) {
     assert.deepEqual(start, ['start', container]);
 });
 
-test('pgAdmin recovery streams only the password and preset to the exact ID and sanitizes copy failures', t => {
+function pgAdminDeliveryFixture(t) {
     const bin = fs.mkdtempSync(path.join(tmpdir(), 'doshka-delivery-'));
     t.after(() => fs.rmSync(bin, { recursive: true, force: true }));
     const id = 'c'.repeat(64);
@@ -495,11 +495,26 @@ test('pgAdmin recovery streams only the password and preset to the exact ID and 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const { execFileSync } = require('node:child_process');
+const scenario = __dirname + '/startup';
+if (process.argv.at(-1) === '[{{json .Config.Entrypoint}},{{json .Config.Cmd}}]') {
+    const kind = process.argv[4];
+    assert.ok(kind === 'container' || kind === 'image');
+    assert.deepEqual(process.argv.slice(5, 8), ['inspect', kind === 'container' ? '${id}' : 'sha256:' + 'd'.repeat(64), '--format']);
+    const values = fs.existsSync(scenario) ? JSON.parse(fs.readFileSync(scenario, 'utf8')) : {};
+    const output = values[kind] ?? JSON.stringify([['/entrypoint.sh'], kind === 'image' ? null : []]);
+    if (output === 'fail') {
+        console.error('${password}');
+        process.exit(1);
+    }
+    console.log(output);
+    process.exit(0);
+}
 if (process.argv[4] === 'image' || process.argv[4] === 'inspect') {
     const changed = process.argv[4] === 'image' && fs.existsSync(__dirname + '/changed');
     console.log('sha256:' + (changed ? 'c' : 'd').repeat(64));
     process.exit(0);
 }
+if (fs.existsSync(scenario)) fs.writeFileSync(__dirname + '/copied', '');
 assert.deepEqual(process.argv.slice(2), ['--host', '${target.endpoint}', 'cp', '-a', '-', '${id}:/']);
 assert.ok(!JSON.stringify(process.env).includes('${password}'));
 const input = fs.readFileSync(0);
@@ -520,6 +535,11 @@ if (fs.existsSync(__dirname + '/fail')) {
         root: path.resolve(__dirname, '../..'), project: record.project,
         env: { PATH: bin }, target, readTarget: () => target,
     }, { settings, record, verify() {} });
+    return { ops, bin, id, admin };
+}
+
+test('pgAdmin recovery streams only the password and preset to the exact ID and sanitizes copy failures', t => {
+    const { ops, bin, id, admin } = pgAdminDeliveryFixture(t);
     assert.throws(() => ops.deliverPgAdminFiles('pgadmin', admin), /could not be verified/);
     assert.throws(() => ops.deliverPgAdminFiles(id, 'foreign'), /could not be verified/);
     ops.deliverPgAdminFiles(id, admin);
@@ -530,4 +550,31 @@ if (fs.existsSync(__dirname + '/fail')) {
     });
     fs.writeFileSync(path.join(bin, 'changed'), '');
     assert.throws(() => ops.deliverPgAdminFiles(id, admin), /pgAdmin image changed/);
+});
+
+test('pgAdmin delivery requires the immutable image startup defaults before copying credentials', t => {
+    const { ops, bin, id, admin } = pgAdminDeliveryFixture(t);
+    const copied = path.join(bin, 'copied');
+    const scenario = values => fs.writeFileSync(path.join(bin, 'startup'), JSON.stringify(values));
+    const entrypoint = ['/entrypoint.sh'];
+    const canary = record.credentials.pgadmin;
+    for (const fields of [[[canary], null], [entrypoint, [canary]], [null, entrypoint]]) {
+        scenario({ container: JSON.stringify(fields) });
+        assert.throws(() => ops.deliverPgAdminFiles(id, admin), {
+            message: 'The pgAdmin startup configuration differs from the verified image. Review Local recovery.',
+        });
+    }
+    for (const kind of ['container', 'image']) {
+        for (const output of ['fail', '', canary, '[]', '[null,null]', JSON.stringify([entrypoint, [42]])]) {
+            scenario({ [kind]: output });
+            assert.throws(() => ops.deliverPgAdminFiles(id, admin), {
+                message: 'Could not verify pgAdmin startup configuration. Review Local recovery.',
+            });
+        }
+    }
+    assert.equal(fs.existsSync(copied), false);
+    const defaults = JSON.stringify([entrypoint, ['--serve', 'local']]);
+    scenario({ image: defaults, container: defaults });
+    ops.deliverPgAdminFiles(id, admin);
+    assert.ok(fs.existsSync(copied));
 });

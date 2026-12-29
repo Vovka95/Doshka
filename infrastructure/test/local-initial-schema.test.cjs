@@ -731,6 +731,12 @@ test('recovery redelivers files to a stopped pgAdmin container without rebinding
     await assert.rejects(f.setup(), /interrupted/);
     f.ops.startPgAdmin = start;
     f.ops.approve = async () => f.calls.push('approve');
+    const deliver = f.ops.deliverPgAdminFiles;
+    f.ops.deliverPgAdminFiles = () => { throw Error('pgAdmin startup configuration differs'); };
+    await assert.rejects(f.setup(), /pgAdmin startup configuration differs/);
+    assert.ok(f.managed.recovery.pending());
+    assert.ok(!f.calls.some(call => ['pgadmin', 'ready', 'migrate', 'migration', 'grant-runtime', 'grants', 'finish'].includes(call)));
+    f.ops.deliverPgAdminFiles = deliver;
     await f.setup();
     assert.equal(f.calls.filter(call => call === 'deliver-pg').length, 2);
     assert.equal(f.calls.filter(call => call === 'bind-pg').length, 1);
