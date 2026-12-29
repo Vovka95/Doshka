@@ -2,12 +2,13 @@ const { spawnSync } = require('node:child_process');
 const { readFileSync } = require('node:fs');
 const { isIPv4 } = require('node:net');
 const { constants: { signals } } = require('node:os');
-const { join } = require('node:path');
+const { join, posix } = require('node:path');
 const { createInterface } = require('node:readline/promises');
 const { setTimeout: delay } = require('node:timers/promises');
 const { withProvisioningRecord } = require('./local-managed-config.cjs');
 
 const label = 'com.doshka.local.installation';
+const recoveryLabel = 'com.doshka.local.recovery';
 const databaseRole = 'doshka_runtime';
 const migrationRole = 'doshka_migration';
 const composeFiles = ['infrastructure/docker-compose.yml', 'infrastructure/docker-compose.managed.yml'];
@@ -45,6 +46,34 @@ function pgAdminPreset(admin, database) {
         Username: admin,
         SSLMode: 'disable',
     } } });
+}
+
+// Compose injects these files at service start. Recovery must address the
+// inspected container by ID, so stream the same two regular files to docker cp.
+function pgAdminFiles(password, preset) {
+    function entry(name, content, uid, mode) {
+        const data = Buffer.from(content);
+        const header = Buffer.alloc(512);
+        const octal = (offset, width, value) => header.write(value.toString(8).padStart(width - 1, '0'), offset);
+        header.write(name);
+        octal(100, 8, mode);
+        octal(108, 8, uid);
+        octal(116, 8, 0);
+        octal(124, 12, data.length);
+        octal(136, 12, 0);
+        header.fill(32, 148, 156);
+        header.write('0', 156);
+        header.write('ustar', 257);
+        header.write('00', 263);
+        // USTAR checksum includes eight spaces in place of the checksum itself.
+        header.write(header.reduce((sum, byte) => sum + byte, 0).toString(8).padStart(6, '0') + '\0 ', 148);
+        return [header, data, Buffer.alloc((512 - data.length % 512) % 512)];
+    }
+    return Buffer.concat([
+        ...entry('run/secrets/local_pgadmin_password', password, 5050, 0o400),
+        ...entry('pgadmin4/local-servers.json', preset, 0, 0o444),
+        Buffer.alloc(1024),
+    ]);
 }
 
 async function approve(target, record, resources, inventory) {
@@ -156,9 +185,16 @@ async function provision(ops, managed) {
             throw new Error('Local resources changed before pgAdmin startup. Review the new state and rerun setup.');
         }
         console.log('Starting managed Local pgAdmin without replacing saved registrations.');
-        ensure('pgadmin', database.containers.pgadmin, status.admin);
+        if (ops.startRecoveryPgAdmin) ops.startRecoveryPgAdmin(database, status.admin);
+        else ensure('pgadmin', database.containers.pgadmin, status.admin);
     }
     await ready(resources());
+}
+
+function matchesVolume(identity, volume, project, installation) {
+    const [created, ...labels] = identity.split('|');
+    return /^\d{4}-\d{2}-\d{2}T/.test(created)
+        && labels.join('|') === `local|${volume}|${project}|${installation}`;
 }
 
 function dockerProvisioning({ root, project, env, target, readTarget, allowApplications = false }, { settings, record, verify }) {
@@ -207,7 +243,7 @@ function dockerProvisioning({ root, project, env, target, readTarget, allowAppli
         }
     }
 
-    function resources() {
+    function resources({ pgAdminDelivery = false } = {}) {
         const expected = `${project}|${record.id}`;
         const installations = '{{index .Labels "com.docker.compose.project"}}|{{index .Labels "' + label + '"}}';
         const networkNames = metadata(['network', 'ls', '--format', '{{.Name}}']).split('\n');
@@ -222,7 +258,7 @@ function dockerProvisioning({ root, project, env, target, readTarget, allowAppli
             if (!volumeNames.includes(name)) return [volume, undefined];
             const identity = metadata(['volume', 'inspect', name, '--format',
                 '{{.CreatedAt}}|{{.Driver}}|{{index .Labels "com.docker.compose.volume"}}|' + installations]);
-            if (!/^\d{4}-\d{2}-\d{2}T/.test(identity) || !identity.endsWith(`|local|${volume}|${expected}`)) {
+            if (!matchesVolume(identity, volume, project, record.id)) {
                 throw fail(preflightFailure);
             }
             return [volume, identity];
@@ -251,6 +287,27 @@ function dockerProvisioning({ root, project, env, target, readTarget, allowAppli
             const mounted = mounts.filter((mount) => mount.Destination === mountPath);
             if (volume && (mounted.length !== 1 || mounted[0].Type !== 'volume' || mounted[0].Name !== `${project}_${volume}`)) {
                 throw fail(preflightFailure);
+            }
+            if (service === 'pgadmin') {
+                // A child mount can redirect writes even when the data volume matches.
+                // Include tmpfs targets configured separately from Docker's mount list.
+                const tmpfs = metadata(['inspect', id, '--format',
+                    '{{range $path, $_ := .HostConfig.Tmpfs}}{{println (json $path)}}{{end}}' +
+                    '{{range .HostConfig.Mounts}}{{if eq .Type "tmpfs"}}{{println (json .Target)}}{{end}}{{end}}']);
+                const others = mounts.filter(mount => mount !== mounted[0]);
+                // Only the base read-only preset may accompany recovery storage.
+                // A mount over a delivery path could redirect a credential write.
+                if (pgAdminDelivery && (tmpfs || others.some(mount => mount.Type !== 'bind'
+                    || mount.Destination !== '/pgadmin4/servers.json' || mount.RW !== false))) {
+                    throw fail(preflightFailure);
+                }
+                const otherTargets = others.map(mount => mount.Destination);
+                if (tmpfs) otherTargets.push(...tmpfs.split('\n').map(JSON.parse));
+                for (const target of otherTargets) {
+                    if (typeof target !== 'string' || !posix.isAbsolute(target)) throw fail(preflightFailure);
+                    const path = posix.normalize(target);
+                    if (path === mountPath || path.startsWith(mountPath + '/')) throw fail(preflightFailure);
+                }
             }
             if (app && mounts.some((mount) => mount.Type === 'volume')) throw fail(preflightFailure);
             const networks = JSON.parse(metadata(['inspect', id, '--format', '{{json .NetworkSettings.Networks}}']));
@@ -356,7 +413,85 @@ function dockerProvisioning({ root, project, env, target, readTarget, allowAppli
         }
     }
 
-    function ensure(service, existing, admin) {
+    function createReplacement(id, volume = 'db_data') {
+        const name = project + '_' + volume;
+        docker(['volume', 'create', '--driver', 'local',
+            '--label', 'com.docker.compose.project=' + project,
+            '--label', 'com.docker.compose.volume=' + volume,
+            '--label', label + '=' + record.id, '--label', recoveryLabel + '=' + id, name],
+        'Could not create the replacement volume. Preserve existing resources and rerun npm run docker:setup.');
+    }
+
+    // Docker may return an existing volume from create. Check the recovery label
+    // together with the inventory identity. Only retained pgAdmin storage
+    // predates this recovery and can be verified without the new label.
+    function verifyReplacement(id, identity, volume = 'db_data') {
+        if (!id && !(volume === 'pgadmin_data' && id === null)) throw fail(preflightFailure);
+        const tag = id ? '{{index .Labels "' + recoveryLabel + '"}}' : '';
+        const actual = metadata(['volume', 'inspect', project + '_' + volume, '--format',
+            '{{.CreatedAt}}|{{.Driver}}|{{index .Labels "com.docker.compose.volume"}}|' +
+            '{{index .Labels "com.docker.compose.project"}}|{{index .Labels "' + label + '"}}|' +
+            tag + '|{{if .Options}}1{{else}}0{{end}}']);
+        if (!identity || actual !== identity + '|' + (id ?? '') + '|0') {
+            const service = volume === 'db_data' ? 'PostgreSQL' : 'pgAdmin';
+            throw fail(`Unexpected ${service} replacement volume. Preserve it and review Local recovery.`);
+        }
+    }
+
+    // Docker can populate an empty volume during container creation. Hold a
+    // read-only, no-copy reference while rechecking it and binding pgAdmin.
+    function withPgAdminVolume(bind) {
+        const holder = docker(['create', '--pull', 'never', '--network', 'none', '--mount',
+            `type=volume,source=${project}_pgadmin_data,target=/var/lib/pgadmin,readonly,volume-nocopy`,
+            'dpage/pgadmin4:latest'], 'Could not reserve pgAdmin storage. Review Local recovery.');
+        if (!/^[0-9a-f]{64}$/.test(holder)) throw fail(preflightFailure);
+        try {
+            bind();
+        } finally {
+            docker(['rm', holder], 'Could not release the temporary pgAdmin volume reference. Preserve the volume and review Local recovery.');
+        }
+    }
+
+    function pgAdminStartup(inspect) {
+        // Read only the two startup fields. Never echo arguments or JSON parse errors.
+        const message = 'Could not verify pgAdmin startup configuration. Review Local recovery.';
+        const raw = docker([...inspect, '--format', '[{{json .Config.Entrypoint}},{{json .Config.Cmd}}]'], message);
+        let fields;
+        try {
+            fields = JSON.parse(raw);
+        } catch {
+            throw fail(message);
+        }
+        if (!Array.isArray(fields) || fields.length !== 2
+            || !fields.every(field => field === null || (Array.isArray(field) && field.every(arg => typeof arg === 'string')))) {
+            throw fail(message);
+        }
+        // Docker can represent an unset command as either null or an empty array.
+        const [entrypoint, command] = fields.map(field => field ?? []);
+        if (!(entrypoint[0] ?? command[0])) throw fail(message);
+        return JSON.stringify([entrypoint, command]);
+    }
+
+    function deliverPgAdminFiles(id, admin) {
+        if (!/^[0-9a-f]{64}$/.test(id) || admin !== settings.DATABASE_USERNAME) throw fail(preflightFailure);
+        const image = imageId('dpage/pgadmin4:latest');
+        if (metadata(['inspect', id, '--format', '{{.Image}}']) !== image) {
+            throw fail('The pgAdmin image changed. Review Local recovery before delivering credentials.');
+        }
+        if (pgAdminStartup(['container', 'inspect', id]) !== pgAdminStartup(['image', 'inspect', image])) {
+            throw fail('The pgAdmin startup configuration differs from the verified image. Review Local recovery.');
+        }
+        docker(['cp', '-a', '-', id + ':/'], 'Could not deliver managed pgAdmin files. Preserve storage and retry setup.', {
+            input: pgAdminFiles(record.credentials.pgadmin, pgAdminPreset(admin, record.database)),
+        });
+    }
+
+    function startPgAdmin(id) {
+        if (!/^[0-9a-f]{64}$/.test(id)) throw fail(preflightFailure);
+        docker(['start', id], 'Could not start the verified pgAdmin container. Review Local recovery.', { timeout: 45000 });
+    }
+
+    function ensure(service, existing, admin, createOnly = false) {
         const bindings = { ...settings };
         if (service === 'database') {
             bindings.DOSHKA_DB_ADMIN_SECRET = record.credentials.admin;
@@ -366,7 +501,11 @@ function dockerProvisioning({ root, project, env, target, readTarget, allowAppli
         }
         const args = ['compose', '--project-name', project, '--env-file', '/dev/null',
             ...composeFiles.flatMap((file) => ['-f', file])];
-        args.push(...(existing ? ['start', service] : ['up', '-d', '--no-deps', '--no-recreate', '--no-build', '--pull', 'never', service]));
+        if (createOnly) {
+            args.push('create', '--no-recreate', '--no-build', '--pull', 'never', service);
+        } else {
+            args.push(...(existing ? ['start', service] : ['up', '-d', '--no-deps', '--no-recreate', '--no-build', '--pull', 'never', service]));
+        }
         docker(args, `Could not start managed ${service}. Verify the cached image, ports, and Local resources.`, { bindings, timeout: 45000 });
     }
 
@@ -387,12 +526,13 @@ function dockerProvisioning({ root, project, env, target, readTarget, allowAppli
         throw fail('Managed pgAdmin did not become ready. Preserve its volume and inspect the Local service diagnostics.');
     }
 
-    return { target, resources, inventory, approve, ensure, apply, auth, ready, assertTarget, docker, psql, imageId, inspectCluster };
+    return { target, resources, inventory, approve, createReplacement, verifyReplacement, withPgAdminVolume, deliverPgAdminFiles, startPgAdmin, ensure, apply, auth, ready, assertTarget, docker, psql, imageId, inspectCluster };
 }
 
 async function provisionLocal({ root, envFile, project, env, readTarget }) {
     const target = readTarget();
     await withProvisioningRecord({ root, envFile, project, daemon: target.daemon }, async (managed) => {
+        if (managed.recovery.pending()) throw new Error('Recovery pending. Run npm run docker:setup without flags.');
         const operations = dockerProvisioning({ root, project, env, target, readTarget }, managed);
         await provision(operations, managed);
     });
@@ -400,4 +540,4 @@ async function provisionLocal({ root, envFile, project, env, readTarget }) {
     return 0;
 }
 
-module.exports = { dockerProvisioning, pgAdminPreset, provision, provisionLocal, verifyPinnedDatabase };
+module.exports = { dockerProvisioning, matchesVolume, pgAdminPreset, provision, provisionLocal, verifyPinnedDatabase };

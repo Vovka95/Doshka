@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const { test } = require('node:test');
-const { resetLocal, managedDaily, prepareSchema, reviewedBatch } = require('../local-initial-schema.cjs');
+const { setupAction, runSchema, resetLocal, managedDaily, prepareSchema, reviewedBatch } = require('../local-initial-schema.cjs');
 
 const name = 'InitSchema1772654285985';
 const history = [{ name, timestamp: '1772654285985' }];
@@ -58,6 +58,63 @@ function fixture(state = 'unapplied', receipt = undefined) {
     };
     return { cluster, snapshot, catalog, calls, managed, ops };
 }
+
+function missingDatabase() {
+    const f = fixture('ready', true);
+    const { project, id } = f.managed.record;
+    f.pin = f.cluster + '\n2026-01-01T00:00:00Z|local|db_data|' + project + '|' + id;
+    f.managed.cluster.read = () => f.pin;
+    f.snapshot.volumes = { db_data: undefined, pgadmin_data: undefined, mailpit_data: undefined };
+    f.snapshot.containers = {};
+    f.snapshot.present = false;
+    return f;
+}
+
+test('setup identifies missing PostgreSQL with or without verified auxiliary volumes and never provisions', () => {
+    for (const retained of [false, true]) {
+        const { ops, managed, snapshot, calls } = missingDatabase();
+        if (retained) {
+            snapshot.present = true;
+            snapshot.volumes.pgadmin_data = 'verified-pgadmin';
+            snapshot.volumes.mailpit_data = 'verified-mailpit';
+        } else {
+            managed.migrationIntent.read = () => undefined;
+        }
+        assert.equal(setupAction(ops, managed, snapshot), 'recover');
+        assert.deepEqual(calls, ['target']);
+    }
+});
+
+test('setup refuses inconsistent checkpoints, replacement volumes and conflicting containers', () => {
+    for (const [change, reason] of [
+        [f => { f.pin = undefined; }, /checkpoint/],
+        [f => { f.pin = ''; }, /checkpoint/],
+        [f => { f.pin = '123456\ninvalid'; }, /checkpoint/],
+        [f => { f.pin += 'other'; }, /checkpoint/],
+        [f => { f.managed.intent.read = () => 'other'; }, /checkpoint/],
+        [f => { f.managed.migrationIntent.read = () => ''; }, /checkpoint/],
+        [f => { f.managed.migrationIntent.read = () => '{}'; }, /checkpoint/],
+        [f => { f.snapshot.volumes.db_data = 'replacement'; }, /identity changed/],
+        ...['pgadmin', 'doshka_web_api', 'doshka_web_client', 'database'].map(service =>
+            [f => { f.snapshot.containers[service] = { state: 'exited' }; }, /containers/]),
+    ]) {
+        const f = missingDatabase();
+        change(f);
+        assert.throws(() => setupAction(f.ops, f.managed, f.snapshot), reason);
+        assert.deepEqual(f.calls, []);
+    }
+});
+
+test('setup preserves fresh provisioning and healthy verification and rechecks the missing target', () => {
+    const { ops, managed, snapshot, pin } = missingDatabase();
+    ops.assertTarget = () => { throw new Error('daemon changed'); };
+    assert.throws(() => setupAction(ops, managed, snapshot), /daemon changed/);
+    snapshot.volumes.db_data = pin.split('\n')[1];
+    assert.equal(setupAction(ops, managed, snapshot), 'verify');
+    managed.cluster.read = managed.intent.read = managed.migrationIntent.read = () => undefined;
+    snapshot.volumes.db_data = undefined;
+    assert.equal(setupAction(ops, managed, snapshot), 'provision');
+});
 
 test('initial setup requires independent exact migration and grant approvals', async () => {
     const { ops, managed, snapshot, catalog, cluster, calls } = fixture();
@@ -381,31 +438,338 @@ test('reset sends a bounded, locked transaction to the pinned container using th
     assert.doesNotMatch(sql, /CASCADE|DROP |DELETE FROM|RESTART IDENTITY/i);
 });
 
-test('interactive reset accepts only the exact scoped phrase and rejects EOF and interruption', () => {
-    const { spawnSync } = require('node:child_process');
-    const scope = { database: 'doshka_local', cluster: '123456' };
-    const hash = require('node:crypto').createHash('sha256').update(JSON.stringify(scope)).digest('hex').slice(0, 16);
-    const script = `
-        Object.defineProperty(process.stdin, 'isTTY', { value: true });
-        Object.defineProperty(process.stderr, 'isTTY', { value: true });
-        const { schemaOperations } = require('./infrastructure/local-initial-schema.cjs');
-        const ops = schemaOperations({ root: process.cwd(), env: {} }, { settings: {}, record: {} });
-        ops.confirm('reset', ${JSON.stringify(scope)}).then(() => console.log('accepted'), (error) => {
-            console.error(error.message);
-            process.exitCode = 1;
-        });
-    `;
-    for (const input of ['yes\n', 'reset 0000000000000000\n', '', '\x03', `reset ${hash}\n`]) {
-        const result = spawnSync(process.execPath, ['-e', script], {
-            cwd: root, env: {}, input, timeout: 5000, encoding: 'utf8',
-        });
-        assert.ok(result.stderr.includes(`Type "reset ${hash}"`));
-        if (input === `reset ${hash}\n`) {
-            assert.equal(result.status, 0, result.stderr);
-            assert.equal(result.stdout.trim(), 'accepted');
+for (const operation of ['reset', 'recover']) {
+    test(`interactive ${operation} accepts only the exact scoped phrase and rejects EOF and interruption`, () => {
+        const { spawnSync } = require('node:child_process');
+        const scope = { database: 'doshka_local', cluster: '123456' };
+        const hash = require('node:crypto').createHash('sha256').update(JSON.stringify(scope)).digest('hex').slice(0, 16);
+        const script = `
+            Object.defineProperty(process.stdin, 'isTTY', { value: true });
+            Object.defineProperty(process.stderr, 'isTTY', { value: true });
+            const { schemaOperations } = require('./infrastructure/local-initial-schema.cjs');
+            const ops = schemaOperations({ root: process.cwd(), env: {} }, { settings: {}, record: {} });
+            ops.confirm('${operation}', ${JSON.stringify(scope)}).then(() => console.log('accepted'), (error) => {
+                console.error(error.message);
+                process.exitCode = 1;
+            });
+        `;
+        for (const input of ['yes\n', `${operation} 0000000000000000\n`, '', '\x03', `${operation} ${hash}\n`]) {
+            const result = spawnSync(process.execPath, ['-e', script], {
+                cwd: root, env: {}, input, timeout: 5000, encoding: 'utf8',
+            });
+            assert.ok(result.stderr.includes(`Type "${operation} ${hash}"`));
+            if (input === `${operation} ${hash}\n`) {
+                assert.equal(result.status, 0, result.stderr);
+                assert.equal(result.stdout.trim(), 'accepted');
+            } else {
+                assert.equal(result.status, 1, result.stderr);
+                assert.match(result.stderr, new RegExp(`Local ${operation} cancelled`));
+            }
+        }
+    });
+}
+
+function recoveryFixture(retained = false) {
+    const f = fixture();
+    const { managed, snapshot, ops, calls, cluster } = f;
+    const { project, id } = managed.record;
+    const old = '999\n2026-01-01T00:00:00Z|local|db_data|' + project + '|' + id;
+    const replacement = '2026-02-01T00:00:00Z|local|db_data|' + project + '|' + id;
+    let pin = old;
+    let intent = id;
+    let pending;
+    let state = 'fresh';
+    let label;
+    snapshot.volumes = { db_data: undefined, pgadmin_data: retained ? 'pg' : undefined, mailpit_data: retained ? 'mail' : undefined };
+    snapshot.present = retained;
+    snapshot.containers = {};
+    managed.settings = { DATABASE_USERNAME: 'admin' };
+    managed.cluster = { read: () => pin, write(value) { assert.equal(pin, undefined); pin = value; } };
+    managed.intent = { read: () => intent, write(value) { assert.equal(intent, undefined); intent = value; } };
+    managed.recovery = {
+        pending: () => pending,
+        snapshot: () => ({ 'cluster-id': old, 'provision-intent': id }),
+        archive(checkpoints, pgAdminVolume) {
+            calls.push('archive');
+            pending = { id: 'unique', checkpoints, pgAdminVolume };
+            pin = intent = undefined;
+            return pending;
+        },
+        resume(saved) { assert.equal(saved, pending); calls.push('resume'); },
+        finish(saved) { assert.equal(saved, pending); calls.push('finish'); pending = undefined; },
+    };
+    Object.assign(ops, {
+        confirm(kind, scope) {
+            calls.push(kind);
+            if (kind === 'recover') {
+                assert.equal(scope.previousCluster, '999');
+                assert.equal(scope.installation, id);
+                assert.equal(scope.replacement, project + '_db_data');
+                assert.match(scope.operations.join(' '), /Archive.*restricted roles/);
+            } else assert.equal(scope.cluster, cluster);
+        },
+        prepareImages() { calls.push('images'); },
+        createReplacement(value, volume) {
+            if (volume === 'pgadmin_data') {
+                calls.push('pg-volume');
+                assert.equal(snapshot.volumes.pgadmin_data, undefined);
+                assert.equal(value, pending.id);
+                snapshot.volumes.pgadmin_data = 'new-pg';
+                return;
+            }
+            calls.push('volume');
+            label = value;
+            snapshot.volumes.db_data = replacement;
+            snapshot.present = true;
+        },
+        verifyReplacement(value, identity, volume) {
+            if (volume === 'pgadmin_data') {
+                if (identity !== (value ? 'new-pg' : 'pg') || (value && value !== pending.id)) throw Error('unexpected pgAdmin volume');
+                return;
+            }
+            if (value !== label || identity !== replacement) throw Error('unexpected replacement');
+        },
+        ensure(service, existing, admin, createOnly) {
+            if (service === 'pgadmin') {
+                assert.equal(createOnly, true);
+                calls.push('bind-pg');
+                snapshot.containers.pgadmin = { state: 'created', id: 'bound-pg' };
+                return;
+            }
+            calls.push(createOnly ? 'bind' : service);
+            if (service === 'database' && !createOnly) assert.equal(existing.state, 'created');
+            snapshot.containers[service] = { state: createOnly ? 'created' : 'running', address: '172.20.0.2' };
+        },
+        withPgAdminVolume(bind) { calls.push('reserve'); bind(); },
+        deliverPgAdminFiles(container, admin) {
+            assert.equal(container, 'bound-pg');
+            assert.equal(admin, 'admin');
+            calls.push('deliver-pg');
+        },
+        startPgAdmin(container) {
+            assert.equal(container, 'bound-pg');
+            calls.push('pgadmin');
+            snapshot.containers.pgadmin.state = 'running';
+        },
+        inventory() { calls.push('inventory'); return { state, cluster, admin: 'admin' }; },
+        apply() { calls.push('roles'); state = 'provisioned'; },
+        auth() { calls.push('auth'); },
+        ready() { calls.push('ready'); },
+    });
+    f.setup = () => runSchema('setup', ops, managed, root);
+    return f;
+}
+
+test('recovery combines provisioning approval, then verifies migration, grants, repeated setup and dev', async () => {
+    for (const retained of [false, true]) {
+        const f = recoveryFixture(retained);
+        await f.setup();
+        assert.deepEqual(f.calls.filter(call => call !== 'target'), [
+            'recover', 'images', 'archive', 'volume', ...(retained ? [] : ['pg-volume']), 'bind', 'database',
+            'inventory', 'roles', 'inventory', 'auth', 'reserve', 'bind-pg', 'deliver-pg', 'pgadmin', 'ready',
+            'database-readiness', 'artifact', 'migrate', 'inventory', 'record', 'migration', 'grant-runtime', 'grants', 'runtime', 'finish',
+        ]);
+        if (retained) {
+            assert.equal(f.snapshot.volumes.pgadmin_data, 'pg');
+            assert.equal(f.snapshot.volumes.mailpit_data, 'mail');
+        }
+        f.calls.length = 0;
+        await f.setup();
+        await runSchema('dev', f.ops, f.managed, root);
+        assert.deepEqual(f.calls, ['database-readiness', 'runtime', 'database-readiness', 'runtime', 'apps']);
+    }
+});
+
+test('cancellation or resource changes during approval stop before image preparation and archival', async () => {
+    for (const cancel of [true, false]) {
+        const f = recoveryFixture();
+        f.ops.confirm = () => {
+            if (cancel) throw Error('cancelled');
+            f.snapshot.volumes.db_data = 'competing volume';
+        };
+        await assert.rejects(f.setup(), /cancelled|target changed/);
+        assert.ok(f.calls.every(call => call === 'target'));
+        assert.equal(f.managed.recovery.pending(), undefined);
+    }
+});
+
+test('recovery resumes after archival or volume creation and refuses unexpected replacement', async () => {
+    for (const point of ['createReplacement', 'ensure', 'foreign']) {
+        const f = recoveryFixture();
+        const key = point === 'foreign' ? 'createReplacement' : point;
+        const original = f.ops[key];
+        f.ops[key] = () => { throw Error('interrupted'); };
+        await assert.rejects(f.setup(), /interrupted/);
+        await assert.rejects(runSchema('dev', f.ops, f.managed, root), /pending/);
+        f.ops[key] = original;
+        if (point === 'foreign') {
+            f.snapshot.volumes.db_data = 'foreign';
+            await assert.rejects(f.setup(), /unexpected replacement/);
+            assert.ok(!f.calls.includes('database'));
         } else {
-            assert.equal(result.status, 1, result.stderr);
-            assert.match(result.stderr, /Local reset cancelled/);
+            await f.setup();
+            assert.equal(f.calls.filter(c => c === 'archive').length, 1);
+            assert.equal(f.calls.filter(c => c === 'recover').length, 2);
+            assert.equal(f.calls.at(-1), 'finish');
         }
     }
+});
+
+test('a racing volume or changed label after binding prevents database startup', async () => {
+    for (const point of ['createReplacement', 'ensure']) {
+        const f = recoveryFixture();
+        const original = f.ops[point];
+        f.ops[point] = (...args) => {
+            original(...args);
+            f.ops.verifyReplacement = () => { throw Error('unexpected replacement'); };
+        };
+        await assert.rejects(f.setup(), /unexpected replacement/);
+        assert.ok(!f.calls.includes('database') && !f.calls.includes('roles'));
+    }
+});
+
+test('interrupted migration or grant approval resumes on the pinned replacement only', async () => {
+    for (const phase of ['migrate', 'grant-runtime']) {
+        const f = recoveryFixture();
+        const confirm = f.ops.confirm;
+        f.ops.confirm = (kind, scope) => {
+            if (kind === phase) throw Error('declined');
+            confirm(kind, scope);
+        };
+        await assert.rejects(f.setup(), /declined/);
+        assert.ok(f.managed.recovery.pending());
+        f.ops.confirm = confirm;
+        await f.setup();
+        for (const call of ['archive', 'volume', 'roles', 'migration', 'grants', 'finish']) {
+            assert.equal(f.calls.filter(c => c === call).length, 1, call);
+        }
+    }
+});
+
+test('recovery rejects unexpected pgAdmin storage during database binding before startup', async () => {
+    for (const retained of [false, true]) {
+        const f = recoveryFixture(retained);
+        const ensure = f.ops.ensure;
+        f.ops.ensure = (...args) => {
+            ensure(...args);
+            if (args[0] === 'database' && args[3]) f.snapshot.volumes.pgadmin_data = 'unexpected';
+        };
+        await assert.rejects(f.setup(), /resources changed|pgAdmin/i);
+        assert.ok(!f.calls.includes('database') && !f.calls.includes('pgadmin'));
+    }
+});
+
+test('a pinned recovery retry rejects changed pgAdmin storage before any service start', async () => {
+    for (const retained of [false, true]) {
+        const f = recoveryFixture(retained);
+        f.ops.apply = () => { throw Error('interrupted'); };
+        await assert.rejects(f.setup(), /interrupted/);
+        f.snapshot.volumes.pgadmin_data = 'unexpected';
+        f.calls.length = 0;
+        await assert.rejects(f.setup(), /pgAdmin/);
+        assert.ok(!f.calls.includes('database-readiness') && !f.calls.includes('pgadmin'));
+    }
+});
+
+test('recovery refuses unverified pgAdmin storage before approval or after a creation race', async () => {
+    for (const retained of [true, false]) {
+        const f = recoveryFixture(retained);
+        const verify = f.ops.verifyReplacement;
+        f.ops.verifyReplacement = (id, identity, volume) => {
+            if (volume === 'pgadmin_data') throw Error('unsafe pgAdmin options or label');
+            verify(id, identity, volume);
+        };
+        await assert.rejects(f.setup(), /unsafe pgAdmin/);
+        assert.ok(!f.calls.includes(retained ? 'recover' : 'bind'));
+        assert.ok(!f.calls.includes('pgadmin'));
+    }
+});
+
+test('recovery checks pgAdmin after reservation and again before starting its exact container', async () => {
+    for (const point of ['reserve', 'bind-pg']) {
+        const f = recoveryFixture();
+        f.ops.withPgAdminVolume = bind => {
+            if (point === 'reserve') f.snapshot.volumes.pgadmin_data = 'foreign';
+            bind();
+            f.snapshot.volumes.pgadmin_data = 'foreign';
+        };
+        await assert.rejects(f.setup(), /pgAdmin volume changed/);
+        assert.equal(f.calls.includes('bind-pg'), point === 'bind-pg');
+        assert.ok(!f.calls.includes('pgadmin') && !f.calls.includes('finish'));
+    }
+});
+
+test('pgAdmin delivery rejects failure, changed storage and substitution before or after exact-ID start', async () => {
+    for (const point of ['failure', 'storage', 'container', 'started', 'readiness']) {
+        const f = recoveryFixture(true);
+        f.ops.deliverPgAdminFiles = () => {
+            if (point === 'failure') throw Error('delivery failed');
+            if (point === 'storage') f.snapshot.volumes.pgadmin_data = 'foreign';
+            if (point === 'container') f.snapshot.containers.pgadmin.id = 'foreign';
+        };
+        if (point === 'started') {
+            f.ops.startPgAdmin = () => {
+                f.calls.push('pgadmin');
+                f.snapshot.containers.pgadmin = { id: 'foreign', state: 'running' };
+            };
+        }
+        if (point === 'readiness') f.ops.ready = () => { f.snapshot.containers.pgadmin.id = 'foreign'; };
+        await assert.rejects(f.setup(), /delivery failed|pgAdmin volume changed|changed during pgAdmin|container changed or stopped/);
+        assert.equal(f.calls.includes('pgadmin'), point === 'started' || point === 'readiness');
+        assert.ok(!f.calls.some(call => ['ready', 'migrate', 'migration', 'grants', 'finish'].includes(call)));
+        assert.ok(f.managed.recovery.pending());
+    }
+});
+
+test('recovery redelivers files to a stopped pgAdmin container without rebinding or replacing retained storage', async () => {
+    const f = recoveryFixture(true);
+    const start = f.ops.startPgAdmin;
+    f.ops.startPgAdmin = () => {
+        f.snapshot.containers.pgadmin.state = 'exited';
+        throw Error('interrupted');
+    };
+    await assert.rejects(f.setup(), /interrupted/);
+    f.ops.startPgAdmin = start;
+    f.ops.approve = async () => f.calls.push('approve');
+    const deliver = f.ops.deliverPgAdminFiles;
+    f.ops.deliverPgAdminFiles = () => { throw Error('pgAdmin startup configuration differs'); };
+    await assert.rejects(f.setup(), /pgAdmin startup configuration differs/);
+    assert.ok(f.managed.recovery.pending());
+    assert.ok(!f.calls.some(call => ['pgadmin', 'ready', 'migrate', 'migration', 'grant-runtime', 'grants', 'finish'].includes(call)));
+    f.ops.deliverPgAdminFiles = deliver;
+    await f.setup();
+    assert.equal(f.calls.filter(call => call === 'deliver-pg').length, 2);
+    assert.equal(f.calls.filter(call => call === 'bind-pg').length, 1);
+    assert.equal(f.snapshot.volumes.pgadmin_data, 'pg');
+    assert.equal(f.snapshot.volumes.mailpit_data, 'mail');
+    assert.equal(f.calls.at(-1), 'finish');
+});
+
+test('pgAdmin preparation resumes before volume creation and after binding without replacing storage', async () => {
+    for (const point of ['createReplacement', 'startPgAdmin']) {
+        const f = recoveryFixture();
+        const original = f.ops[point];
+        f.ops[point] = (...args) => {
+            if (point === 'startPgAdmin' || args[1] === 'pgadmin_data') throw Error('interrupted');
+            original(...args);
+        };
+        await assert.rejects(f.setup(), /interrupted/);
+        f.ops[point] = original;
+        f.ops.approve = async () => f.calls.push('approve');
+        await f.setup();
+        for (const event of ['archive', 'pg-volume', 'bind-pg', 'pgadmin', 'finish']) {
+            assert.equal(f.calls.filter(call => call === event).length, 1, event);
+        }
+    }
+});
+
+test('changed pgAdmin driver options during approval prevent archival even if labels match', async () => {
+    const f = recoveryFixture(true);
+    const confirm = f.ops.confirm;
+    f.ops.confirm = (...args) => {
+        confirm(...args);
+        f.ops.verifyReplacement = () => { throw Error('unsafe pgAdmin options'); };
+    };
+    await assert.rejects(f.setup(), /unsafe pgAdmin/);
+    assert.ok(!f.calls.includes('images') && !f.calls.includes('archive'));
 });

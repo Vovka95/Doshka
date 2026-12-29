@@ -152,13 +152,124 @@ function readRecord(path) {
     return record;
 }
 
+// Only the locked setup caller can establish Docker eligibility and obtain approval.
+// Keep the old cluster pin until the other checkpoints have been archived and removed.
+function recoveryFiles(recordPath, store, managed) {
+    const { record } = managed;
+    const directory = join(store, 'recovery');
+    const marker = recordPath + '.recovery';
+    const names = ['provision-intent', 'migration-intent', 'cluster-id'];
+    const digest = text => createHash('sha256').update(text).digest('hex');
+    const invalid = () => new Error('Invalid Local recovery archive. Preserve the installation for operator review.');
+
+    function current() {
+        managed.verify();
+        const checkpoints = {};
+        for (const name of names) {
+            const file = recordPath + '.' + name;
+            if (statIfPresent(file)) checkpoints[name] = readProtectedFile(file).trim();
+        }
+        return checkpoints;
+    }
+
+    function pending() {
+        if (!statIfPresent(marker)) return undefined;
+        const [id, hash, ...extra] = readProtectedFile(marker).trim().split(' ');
+        if (!installationPattern.test(id) || extra.length) throw invalid();
+        protectedDirectory(directory, false);
+        const bytes = readProtectedFile(join(directory, id + '.json'));
+        if (digest(bytes) !== hash) throw invalid();
+        let saved;
+        try {
+            saved = JSON.parse(bytes);
+        } catch {
+            throw invalid();
+        }
+        if (saved?.id !== id || !saved.checkpoints || !pinnedCluster(saved.checkpoints)) throw invalid();
+        return saved;
+    }
+
+    function pinnedCluster(checkpoints) {
+        const [cluster, volume, ...extra] = checkpoints['cluster-id']?.split('\n') ?? [];
+        if (checkpoints['provision-intent'] === record.id && /^\d+$/.test(cluster) && !extra.length
+            && /^\d{4}-\d{2}-\d{2}T[^|]+\|local\|db_data\|/.test(volume)
+            && volume.endsWith(`|local|db_data|${record.project}|${record.id}`)) return cluster;
+    }
+
+    function snapshot() {
+        if (pending()) throw new Error('A Local recovery is pending. Resume it through setup.');
+        const checkpoints = current();
+        const cluster = pinnedCluster(checkpoints);
+        const receipt = checkpoints['migration-intent'];
+        let migration;
+        if (receipt !== undefined) {
+            try {
+                migration = JSON.parse(receipt);
+            } catch {
+                throw invalid();
+            }
+        }
+        if (!cluster || (receipt !== undefined && (migration?.installation !== record.id || migration.cluster !== cluster))
+            || Object.values(record.credentials).some(secret => JSON.stringify(checkpoints).includes(secret))) {
+            throw new Error('Invalid Local recovery checkpoints. Preserve the installation for operator review.');
+        }
+        return checkpoints;
+    }
+
+    function verifyPending(saved) {
+        if (!saved || JSON.stringify(pending()) !== JSON.stringify(saved)) throw invalid();
+    }
+
+    function resume(saved) {
+        verifyPending(saved);
+        const remaining = current();
+        // A partial removal must be an exact suffix of the original ordered checkpoints.
+        const entries = names.filter(name => Object.hasOwn(saved.checkpoints, name));
+        const suffix = entries.slice(entries.length - Object.keys(remaining).length);
+        if (suffix.length !== Object.keys(remaining).length
+            || suffix.some(name => remaining[name] !== saved.checkpoints[name])) {
+            throw new Error('Local recovery checkpoints changed. Preserve the installation for operator review.');
+        }
+        for (const name of suffix) unlinkSync(recordPath + '.' + name);
+        return saved;
+    }
+
+    function archive(expected, pgAdminVolume = null) {
+        const checkpoints = snapshot();
+        if (JSON.stringify(checkpoints) !== JSON.stringify(expected)) {
+            throw new Error('Local recovery checkpoints changed after approval. Run setup again.');
+        }
+        const id = randomUUID();
+        if (pgAdminVolume !== null && (typeof pgAdminVolume !== 'string'
+            || !pgAdminVolume.endsWith(`|local|pgadmin_data|${record.project}|${record.id}`))) throw invalid();
+        const saved = { id, checkpoints, pgAdminVolume };
+        const bytes = JSON.stringify(saved) + '\n';
+        protectedDirectory(directory, true);
+        publishFile(join(directory, id + '.json'), bytes);
+        publishFile(marker, id + ' ' + digest(bytes) + '\n');
+        return resume(saved);
+    }
+
+    function finish(saved) {
+        verifyPending(saved);
+        const checkpoints = current();
+        const cluster = pinnedCluster(checkpoints);
+        if (!cluster || cluster === pinnedCluster(saved.checkpoints)) {
+            throw new Error('Verify the replacement PostgreSQL cluster before completing recovery.');
+        }
+        unlinkSync(marker);
+    }
+
+    return { snapshot, pending, archive, resume, finish };
+}
+
 async function withProvisioningRecord({ root, envFile, daemon, project }, operation) {
     const settings = readLocalSettings(envFile);
     if (!settings || !Object.hasOwn(settings, installationKey) || legacyFilesPresent(root)) {
         throw new Error('Managed configuration is required. Use config-only setup for a fresh target or keep the manual workflow.');
     }
     validateManagedSettings(settings);
-    const { checkout, recordPath, lockPath } = identityPaths(root, daemon, project, false);
+    const { checkout, store, recordPath, lockPath } = identityPaths(root, daemon, project, false);
     acquireLock(lockPath);
     try {
         const record = readRecord(recordPath);
@@ -170,7 +281,7 @@ async function withProvisioningRecord({ root, envFile, daemon, project }, operat
                 write: (value) => publishFile(file, value + '\n'),
             };
         };
-        return await operation({
+        const managed = {
             settings, record,
             intent: checkpoint('provision-intent'),
             cluster: checkpoint('cluster-id'),
@@ -183,7 +294,9 @@ async function withProvisioningRecord({ root, envFile, daemon, project }, operat
                     throw new Error('Managed configuration or credential record changed. Stop and verify the Local installation.');
                 }
             },
-        });
+        };
+        managed.recovery = recoveryFiles(recordPath, store, managed);
+        return await operation(managed);
     } finally {
         rmdirSync(lockPath);
     }
