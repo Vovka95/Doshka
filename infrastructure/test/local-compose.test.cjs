@@ -57,6 +57,8 @@ if (args[0] === 'context') {
     } else if (args[2] === 'volume' && args[3] === 'ls') {
         if (mock.setup.inventoryFailure) process.exit(1);
         console.log(mock.setup.volumes || '');
+    } else if (mock.setup.failCreate && args[2] === 'image' && args[3] === 'ls') {
+        console.log('postgres:16\\ndpage/pgadmin4:latest');
     } else if (args[2] === 'ps' || args[2] === 'network') {
         console.log('');
     } else {
@@ -111,6 +113,7 @@ require('node:readline/promises').createInterface = () => ({
     once() {},
     question: async (prompt) => {
         console.error(prompt);
+        if (process.env.FIXTURE_ANSWER === 'approve-recovery') return prompt.match(/"(recover [a-f0-9]{16})"/)[1];
         return process.env.FIXTURE_ANSWER;
     },
     close() {},
@@ -423,12 +426,14 @@ test('only full setup diagnoses confirmed volume absence without changing instal
     writeFileSync(record + '.cluster-id', '123456\n2026-01-01T00:00:00Z|local|db_data|infrastructure|' + id, { mode: 0o600 });
     const files = () => readdirSync(local.store).map(file => [file, readFileSync(path.join(local.store, file))]);
     const before = files();
-    for (const [command, setup, reason] of [
-        ['setup', {}, /infrastructure_db_data is missing/],
+    for (const [command, setup, reason, answer] of [
+        ['setup', {}, /infrastructure_db_data is missing[\s\S]*interactive terminal/],
+        ['setup', {}, /Type "recover [a-f0-9]{16}"[\s\S]*cancelled/, 'yes'],
+        ['setup', {}, /Local recover cancelled/, ''],
         ['setup', { inventoryFailure: true }, /could not be verified/],
         ['dev', {}, /volume is missing or changed/],
     ]) {
-        const run = local.run(command, { setup });
+        const run = local.run(command, { setup, answer });
         assert.equal(run.status, 1, run.stderr);
         assert.match(run.stderr, reason);
         assert.deepEqual(files(), before);
@@ -436,4 +441,22 @@ test('only full setup diagnoses confirmed volume absence without changing instal
             ['info', 'ps', 'network ls', 'volume ls', 'compose version'].includes(
                 ['info', 'ps'].includes(args[2]) ? args[2] : args.slice(2, 4).join(' '))));
     }
+
+    // Simulate a Docker failure after archival, then repeat the same scoped operation.
+    const archives = path.join(local.store, 'recovery');
+    let previous;
+    for (let attempt = 0; attempt < 2; attempt++) {
+        const run = local.run('setup', { setup: { failCreate: true }, answer: 'approve-recovery' });
+        assert.equal(run.status, 1);
+        assert.match(run.stderr, /Could not create the replacement volume/);
+        assert.match(run.stderr, /Recovery is incomplete/);
+        assert.deepEqual(run.calls.at(-1).slice(2, 4), ['volume', 'create']);
+        const names = readdirSync(archives);
+        assert.equal(names.length, 1);
+        if (attempt) assert.equal(names[0], previous);
+        previous = names[0];
+        assert.ok(run.calls.at(-1).includes('com.doshka.local.recovery=' + path.parse(previous).name));
+    }
+    const blocked = local.run('setup', { setup: {}, args: ['--provision-only'] });
+    assert.match(blocked.stderr, /Recovery pending/);
 });

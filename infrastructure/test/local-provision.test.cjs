@@ -255,6 +255,9 @@ fs.appendFileSync(path.join(__dirname, 'calls'), JSON.stringify({
     args, inputs: fs.readFileSync(0, 'utf8'),
     bindings: Object.fromEntries(Object.entries(process.env).filter(([key]) => key.startsWith('DOSHKA_'))),
 }) + '\\n');
+if (args[2] === 'volume' && args[3] === 'inspect' && args.at(-1).includes('com.doshka.local.recovery')) {
+    console.log('verified-volume|recovery-id|0');
+}
 if (args[2] === 'exec') {
     console.error('synthetic-admin-password synthetic-runtime-password');
     process.exitCode = 1;
@@ -270,11 +273,22 @@ if (args[2] === 'exec') {
         cluster: '123456', admin: settings.DATABASE_USERNAME,
     }), /^Error: A Local PostgreSQL check failed\. Verify the target, credentials, and catalog state before retrying\.$/);
 
-    const [database, pgadmin, provisioning] = fs.readFileSync(capture, 'utf8').trim().split('\n').map(JSON.parse);
-    for (const call of [database, pgadmin, provisioning]) {
+    adapter.createReplacement('recovery-id');
+    adapter.verifyReplacement('recovery-id', 'verified-volume');
+    assert.throws(() => adapter.verifyReplacement('foreign', 'verified-volume'), /Unexpected PostgreSQL/);
+    adapter.ensure('database', undefined, undefined, true);
+    const [database, pgadmin, provisioning, volume, inspect, foreign, bind] = fs.readFileSync(capture, 'utf8').trim().split('\n').map(JSON.parse);
+    for (const call of [database, pgadmin, provisioning, volume, inspect, foreign, bind]) {
         assert.ok(Object.values(record.credentials).every((value) => !JSON.stringify(call.args).includes(value)));
         assert.deepEqual(call.args.slice(0, 2), ['--host', target.endpoint]);
     }
+    assert.deepEqual(volume.args.slice(2), ['volume', 'create', '--driver', 'local',
+        '--label', 'com.docker.compose.project=infrastructure', '--label', 'com.docker.compose.volume=db_data',
+        '--label', 'com.doshka.local.installation=fixture-installation',
+        '--label', 'com.doshka.local.recovery=recovery-id', 'infrastructure_db_data']);
+    for (const call of [volume, inspect, foreign]) assert.deepEqual(call.bindings, {});
+    assert.deepEqual(bind.args.slice(-6), ['create', '--no-recreate', '--no-build', '--pull', 'never', 'database']);
+    assert.deepEqual(Object.keys(bind.bindings), ['DOSHKA_DB_ADMIN_SECRET']);
     assert.equal(database.args.at(-1), 'database');
     assert.equal(pgadmin.args.at(-1), 'pgadmin');
     assert.ok(database.args.includes('--no-build') && database.args.includes('never'));

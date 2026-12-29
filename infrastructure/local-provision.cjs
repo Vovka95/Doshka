@@ -8,6 +8,7 @@ const { setTimeout: delay } = require('node:timers/promises');
 const { withProvisioningRecord } = require('./local-managed-config.cjs');
 
 const label = 'com.doshka.local.installation';
+const recoveryLabel = 'com.doshka.local.recovery';
 const databaseRole = 'doshka_runtime';
 const migrationRole = 'doshka_migration';
 const composeFiles = ['infrastructure/docker-compose.yml', 'infrastructure/docker-compose.managed.yml'];
@@ -362,7 +363,28 @@ function dockerProvisioning({ root, project, env, target, readTarget, allowAppli
         }
     }
 
-    function ensure(service, existing, admin) {
+    function createReplacement(id) {
+        const name = project + '_db_data';
+        docker(['volume', 'create', '--driver', 'local',
+            '--label', 'com.docker.compose.project=' + project,
+            '--label', 'com.docker.compose.volume=db_data',
+            '--label', label + '=' + record.id, '--label', recoveryLabel + '=' + id, name],
+        'Could not create the replacement volume. Preserve existing resources and rerun npm run docker:setup.');
+    }
+
+    // Docker may return an existing volume from create. Check the recovery label
+    // together with the inventory identity before binding or starting PostgreSQL.
+    function verifyReplacement(id, identity) {
+        const actual = metadata(['volume', 'inspect', project + '_db_data', '--format',
+            '{{.CreatedAt}}|{{.Driver}}|{{index .Labels "com.docker.compose.volume"}}|' +
+            '{{index .Labels "com.docker.compose.project"}}|{{index .Labels "' + label + '"}}|' +
+            '{{index .Labels "' + recoveryLabel + '"}}|{{if .Options}}1{{else}}0{{end}}']);
+        if (!identity || actual !== identity + '|' + id + '|0') {
+            throw fail('Unexpected PostgreSQL replacement volume. Preserve it and review Local recovery.');
+        }
+    }
+
+    function ensure(service, existing, admin, createOnly = false) {
         const bindings = { ...settings };
         if (service === 'database') {
             bindings.DOSHKA_DB_ADMIN_SECRET = record.credentials.admin;
@@ -372,7 +394,11 @@ function dockerProvisioning({ root, project, env, target, readTarget, allowAppli
         }
         const args = ['compose', '--project-name', project, '--env-file', '/dev/null',
             ...composeFiles.flatMap((file) => ['-f', file])];
-        args.push(...(existing ? ['start', service] : ['up', '-d', '--no-deps', '--no-recreate', '--no-build', '--pull', 'never', service]));
+        if (createOnly) {
+            args.push('create', '--no-recreate', '--no-build', '--pull', 'never', service);
+        } else {
+            args.push(...(existing ? ['start', service] : ['up', '-d', '--no-deps', '--no-recreate', '--no-build', '--pull', 'never', service]));
+        }
         docker(args, `Could not start managed ${service}. Verify the cached image, ports, and Local resources.`, { bindings, timeout: 45000 });
     }
 
@@ -393,12 +419,13 @@ function dockerProvisioning({ root, project, env, target, readTarget, allowAppli
         throw fail('Managed pgAdmin did not become ready. Preserve its volume and inspect the Local service diagnostics.');
     }
 
-    return { target, resources, inventory, approve, ensure, apply, auth, ready, assertTarget, docker, psql, imageId, inspectCluster };
+    return { target, resources, inventory, approve, createReplacement, verifyReplacement, ensure, apply, auth, ready, assertTarget, docker, psql, imageId, inspectCluster };
 }
 
 async function provisionLocal({ root, envFile, project, env, readTarget }) {
     const target = readTarget();
     await withProvisioningRecord({ root, envFile, project, daemon: target.daemon }, async (managed) => {
+        if (managed.recovery.pending()) throw new Error('Recovery pending. Run npm run docker:setup without flags.');
         const operations = dockerProvisioning({ root, project, env, target, readTarget }, managed);
         await provision(operations, managed);
     });

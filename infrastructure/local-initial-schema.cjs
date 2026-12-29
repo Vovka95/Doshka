@@ -350,13 +350,13 @@ function schemaOperations(options, managed) {
     };
 }
 
-function setupNeedsProvisioning(ops, managed, snapshot) {
+function setupAction(ops, managed, snapshot) {
     const saved = managed.cluster.read();
     if (saved === undefined) {
         if (managed.migrationIntent.read() !== undefined) {
             throw new Error('Migration checkpoint without a PostgreSQL cluster pin. Preserve the installation for operator review.');
         }
-        return true;
+        return 'provision';
     }
 
     const { project, id } = managed.record;
@@ -365,7 +365,7 @@ function setupNeedsProvisioning(ops, managed, snapshot) {
         || !volume || !matchesVolume(volume, 'db_data', project, id)) {
         throw new Error('Invalid Managed Local PostgreSQL checkpoint. Preserve the installation for operator review.');
     }
-    if (snapshot.volumes.db_data === volume) return false;
+    if (snapshot.volumes.db_data === volume) return 'verify';
     if (snapshot.volumes.db_data !== undefined) {
         throw new Error('PostgreSQL volume identity changed. Preserve the volume and verify the Docker target and original installation.');
     }
@@ -376,67 +376,187 @@ function setupNeedsProvisioning(ops, managed, snapshot) {
         throw new Error('PostgreSQL volume missing with conflicting Local containers. Review the project containers and preserve all volumes before retrying setup.');
     }
     ops.assertTarget();
-    throw new Error(`Managed Local PostgreSQL volume ${project}_db_data is missing. Verify the Docker context and daemon. `
-        + 'Preserve remaining resources and follow Local operator recovery to restore a backup or provision an empty database.');
+    return 'recover';
+}
+
+async function recoverDatabase(ops, managed, snapshot, pending) {
+    const { record, recovery, intent, cluster, migrationIntent } = managed;
+    const checkpoints = pending ? pending.checkpoints : recovery.snapshot();
+    const [previous, volume] = checkpoints['cluster-id'].split('\n');
+    const name = record.project + '_db_data';
+    const existing = snapshot.volumes.db_data;
+    const active = () => [intent.read(), cluster.read(), migrationIntent.read()];
+    const reviewed = active();
+    if (existing) {
+        if (!pending || cluster.read() !== undefined || migrationIntent.read() !== undefined
+            || (intent.read() !== undefined && intent.read() !== record.id)) {
+            throw new Error('Unexpected database or checkpoints during recovery. Preserve the installation for operator review.');
+        }
+        ops.verifyReplacement(pending.id, existing);
+    }
+    if (Object.keys(snapshot.containers).some(service => service !== 'mailpit' && !(existing && service === 'database'))) {
+        throw new Error('Conflicting Local containers. Preserve the volumes and review the project before retrying setup.');
+    }
+    ops.assertTarget();
+    console.error(pending ? 'Managed Local database recovery is incomplete.' : `Managed Local PostgreSQL volume ${name} is missing.`);
+    console.error('Cancel if deletion was unintended. Verify the Docker target or restore a backup. Recovery cannot restore deleted data.');
+    console.error('Recovery preserves installation credentials and existing pgAdmin and Mailpit volumes. Migration and Runtime grants require separate approvals.');
+    await ops.confirm('recover', {
+        ...ops.target, project: record.project, database: record.database, installation: record.id,
+        previousCluster: previous, previousVolume: volume, replacement: name, resources: snapshot,
+        recovery: pending?.id, checkpoints: createHash('sha256').update(JSON.stringify(checkpoints)).digest('hex'),
+        operations: ['Archive previous database checkpoints', 'Initialize or resume an empty database and pgAdmin',
+            'Create restricted roles, uuid-ossp and prerequisite grants'],
+    });
+    function unchanged() {
+        ops.assertTarget();
+        if (!same(snapshot, ops.resources()) || !same(pending, recovery.pending()) || !same(reviewed, active())) {
+            throw new Error('Local recovery target changed. Preserve the resources and rerun npm run docker:setup.');
+        }
+    }
+    unchanged();
+    ops.prepareImages(true);
+    unchanged();
+    const saved = pending ?? recovery.archive(checkpoints);
+    if (!existing) {
+        if (pending) recovery.resume(saved);
+        ops.assertTarget();
+        if (!same(snapshot, ops.resources())) throw new Error('Resources changed before volume creation. Review Local recovery.');
+        ops.createReplacement(saved.id);
+    }
+
+    // Bind the checked volume to a stopped container before starting its entrypoint.
+    // A volume in use cannot be removed between verification and startup.
+    const replacement = existing ?? ops.resources().volumes.db_data;
+    function verifiedResources() {
+        const current = ops.resources();
+        if (!replacement || current.volumes.db_data !== replacement
+            || (snapshot.network && current.network !== snapshot.network)
+            || !same(current.containers.mailpit, snapshot.containers.mailpit)
+            || current.volumes.mailpit_data !== snapshot.volumes.mailpit_data
+            || (snapshot.volumes.pgadmin_data && current.volumes.pgadmin_data !== snapshot.volumes.pgadmin_data)
+            || Object.keys(current.containers).some(service => service.startsWith('doshka_web_'))) {
+            throw new Error('Local resources changed during recovery. Preserve the volumes and review Local recovery.');
+        }
+        ops.verifyReplacement(saved.id, replacement);
+        return current;
+    }
+    ops.assertTarget();
+    const before = verifiedResources();
+    if (!same(before, { ...snapshot, present: true, volumes: { ...snapshot.volumes, db_data: replacement } })) {
+        throw new Error('Unexpected Local resources before database creation. Review Local recovery.');
+    }
+    if (!before.containers.database) ops.ensure('database', undefined, undefined, true);
+    ops.assertTarget();
+    const bound = verifiedResources();
+    if (!bound.containers.database || (!before.containers.database && bound.containers.database.state !== 'created')) {
+        throw new Error('Could not verify the replacement container before startup. Review Local recovery.');
+    }
+    if (!same(saved, recovery.pending()) || cluster.read() !== undefined || migrationIntent.read() !== undefined) {
+        throw new Error('Recovery checkpoints changed before provisioning. Preserve the installation for operator review.');
+    }
+    if (intent.read() === undefined) intent.write(record.id);
+    await provision({
+        ...ops, resources: verifiedResources,
+        async inventory(current, wait) {
+            const status = await ops.inventory(current, wait);
+            if (status.cluster === previous) throw new Error('Previous cluster found. Stop and review Local recovery.');
+            return status;
+        },
+        // The exact recovery approval includes provisioning this replacement only.
+        approve: async (_target, _record, initial) => {
+            if (!same(initial, bound)) throw new Error('Replacement changed after approval. Review Local recovery.');
+        },
+    }, managed);
+    return saved;
 }
 
 async function manageSchema(options, action) {
     const target = options.readTarget();
     return withProvisioningRecord({ ...options, daemon: target.daemon }, async (managed) => {
         const ops = schemaOperations({ ...options, target }, managed);
-        if (action === 'reset') return resetLocal(ops, managed, options.root);
-        if (action === 'dev' || action === 'stop') {
-            return managedDaily(action, ops, managed, options.root);
-        }
-        let snapshot = ops.resources();
-        const needsProvisioning = action === 'setup' && setupNeedsProvisioning(ops, managed, snapshot);
-        if (needsProvisioning) {
-            if (snapshot.present && managed.intent.read() !== managed.record.id) {
-                throw new Error('Unexpected Local resources are present. No environment was adopted.');
+        try {
+            return await runSchema(action, ops, managed, options.root);
+        } catch (error) {
+            if (action === 'setup' && managed.recovery.pending()) {
+                console.error('Recovery is incomplete. Preserve the volumes and checkpoints. Verify the target and rerun npm run docker:setup to review remaining steps.');
             }
+            throw error;
+        }
+    });
+}
+
+async function runSchema(action, ops, managed, root) {
+    let recovery = managed.recovery.pending();
+    if (recovery && action !== 'setup') throw new Error('Recovery pending. Run npm run docker:setup without flags.');
+    if (action === 'reset') return resetLocal(ops, managed, root);
+    if (action === 'dev' || action === 'stop') {
+        return managedDaily(action, ops, managed, root);
+    }
+    let snapshot = ops.resources();
+    const pin = recovery && managed.cluster.read();
+    const resuming = recovery && (pin === undefined || pin === recovery.checkpoints['cluster-id']);
+    if (recovery && !resuming) {
+        ops.verifyReplacement(recovery.id, snapshot.volumes.db_data);
+        checkedPin(managed, snapshot);
+    }
+    const step = resuming ? 'recover' : action === 'setup' && setupAction(ops, managed, snapshot);
+    if (step === 'recover') {
+        recovery = await recoverDatabase(ops, managed, snapshot, recovery);
+        snapshot = ops.resources();
+    } else if (step === 'provision') {
+        if (snapshot.present && managed.intent.read() !== managed.record.id) {
+            throw new Error('Unexpected Local resources are present. No environment was adopted.');
+        }
+        ops.prepareImages(true);
+        await provision(ops, managed);
+        snapshot = ops.resources();
+    }
+    const cluster = checkedPin(managed, snapshot);
+    if (action === 'setup' && snapshot.containers.database?.state !== 'running') {
+        ops.prepareImages(false);
+    }
+    let state = await ops.startVerifiedDatabase(snapshot, cluster);
+    snapshot = ops.resources();
+    if (action === 'setup' && state.state === 'unknown' && state.cluster === cluster
+        && !managed.migrationIntent.read() && state.history === null) {
+        const prerequisites = await ops.inventory(snapshot);
+        if (prerequisites.state === 'fresh' && prerequisites.cluster === cluster) {
             ops.prepareImages(true);
             await provision(ops, managed);
             snapshot = ops.resources();
+            state = ops.schema(snapshot);
         }
-        const cluster = checkedPin(managed, snapshot);
-        if (action === 'setup' && snapshot.containers.database?.state !== 'running') {
-            ops.prepareImages(false);
-        }
-        let state = await ops.startVerifiedDatabase(snapshot, cluster);
-        snapshot = ops.resources();
-        if (action === 'setup' && state.state === 'unknown' && state.cluster === cluster
-            && !managed.migrationIntent.read() && state.history === null) {
-            const prerequisites = await ops.inventory(snapshot);
-            if (prerequisites.state === 'fresh' && prerequisites.cluster === cluster) {
-                ops.prepareImages(true);
-                await provision(ops, managed);
-                snapshot = ops.resources();
-                state = ops.schema(snapshot);
-            }
-        }
-        requireSchema(state, cluster);
+    }
+    requireSchema(state, cluster);
 
-        if (action === 'setup' && state.state === 'unapplied' && !needsProvisioning) {
-            if (checkedIntent(managed, cluster)) {
-                // A previous migration attempt reached this verified, unapplied state.
-                await ops.auth(snapshot);
-            } else {
-                ops.prepareImages(true);
-                await provision(ops, managed);
-                snapshot = ops.resources();
-                state = ops.schema(snapshot);
-            }
+    if (action === 'setup' && state.state === 'unapplied' && step === 'verify') {
+        if (checkedIntent(managed, cluster)) {
+            // A previous migration attempt reached this verified, unapplied state.
+            await ops.auth(snapshot);
+        } else {
+            ops.prepareImages(true);
+            await provision(ops, managed);
+            snapshot = ops.resources();
+            state = ops.schema(snapshot);
         }
-        if (action === 'setup' && !snapshot.volumes.pgadmin_data) {
-            throw new Error('The managed pgAdmin volume is missing. Review the Local installation before continuing.');
+    }
+    if (action === 'setup' && !snapshot.volumes.pgadmin_data) {
+        throw new Error('The managed pgAdmin volume is missing. Review the Local installation before continuing.');
+    }
+    await prepareSchema(ops, managed, snapshot, state, cluster, action === 'setup');
+    if (action === 'setup') {
+        const final = ops.resources();
+        verifyCheckoutHistory(root, ops.schema(final));
+        if (recovery) {
+            ops.assertTarget();
+            ops.verifyReplacement(recovery.id, final.volumes.db_data);
+            if (checkedPin(managed, final) !== cluster) throw new Error('Replacement cluster changed during setup.');
+            managed.recovery.finish(recovery);
         }
-        await prepareSchema(ops, managed, snapshot, state, cluster, action === 'setup');
-        if (action === 'setup') {
-            verifyCheckoutHistory(options.root, ops.schema(ops.resources()));
-            console.log('Managed Local schema and Runtime access verified. Run npm run docker:dev.');
-        }
-        return 0;
-    });
+        console.log('Managed Local schema and Runtime access verified. Run npm run docker:dev.');
+    }
+    return 0;
 }
 
 async function resetLocal(ops, managed, root) {
@@ -524,4 +644,4 @@ async function managedDaily(action, ops, managed, root) {
     return 0;
 }
 
-module.exports = { manageSchema, setupNeedsProvisioning, resetLocal, managedDaily, prepareSchema, reviewedBatch, schemaOperations };
+module.exports = { manageSchema, setupAction, runSchema, resetLocal, managedDaily, prepareSchema, reviewedBatch, schemaOperations };
